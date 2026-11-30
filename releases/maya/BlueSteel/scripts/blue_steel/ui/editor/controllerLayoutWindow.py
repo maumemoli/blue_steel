@@ -1369,14 +1369,16 @@ class ControllerLayoutWindow(QWidget):
         self._refresh_controller_values_from_attrs()
 
     def _controller_attr_names(self) -> List[str]:
+        """Return the keyable attributes of the current editor's face control.
+
+        Returns:
+            List[str]: Sorted attribute names, empty when no editor is
+                selected or when its face control exposes nothing keyable.
+        """
         editor = self._current_editor()
         if editor is None:
             return []
-        ctrl = getattr(editor, "face_ctrl", None)
-        if not ctrl or not cmds.objExists(ctrl):
-            return []
-        attrs = cmds.listAttr(ctrl, keyable=True, scalar=True) or []
-        return sorted({str(attr) for attr in attrs})
+        return list(editor.face_ctrl_keyable_attributes())
 
     def _populate_combo_with_attrs(self, combo: QComboBox, attrs: Sequence[str]) -> None:
         current = combo.currentText()

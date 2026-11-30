@@ -112,6 +112,7 @@ All files live in `blue_steel/ui/editor/`.
 | `controllerLayoutWindow.py` | Controller-layout designer window. |
 | `mainWindow.py` | `MainWindow` class + `show()` entry point. |
 | `mainWindowMixin.py` | Cooperative init base + shared decorators/utilities. |
+| `shortcutMixin.py` | Single-key shortcut registry + application event-filter rules. |
 | `editorUiMixin.py` | Builds the main window UI and connects signals. |
 | `editorSessionMixin.py` | Trackers, editor selection, scene lifecycle. |
 | `shapesFeatureMixin.py` | Shapes/primaries tree behavior and filters. |
@@ -509,8 +510,11 @@ on a canvas, bound to Maya attributes).
 The main editor window and entry point.
 
 **Classes**
-- `MainWindow(MayaQWidgetDockableMixin, QMainWindow, EditorUiMixin, SplitSettingsUiMixin, EditorSessionMixin, ShapesFeatureMixin, WorkShapesFeatureMixin, EditorOpsMixin)` — the dockable editor.
+- `MainWindow(MayaQWidgetDockableMixin, QMainWindow, EditorUiMixin, EditorShortcutMixin, SplitSettingsUiMixin, EditorSessionMixin, ShapesFeatureMixin, WorkShapesFeatureMixin, EditorOpsMixin)` — the dockable editor.
   - `__init__(parent=None, version=None)` — calls `super().__init__(parent)` then initializes all editor state, models, proxies, and builds the UI.
+  - `eventFilter(watched, event)` — application-level filter that claims the registered single-key shortcuts (see `shortcutMixin.py`). Declared on `MainWindow` itself because Qt's base classes precede the feature mixins in the MRO, so a mixin-only `eventFilter` would be shadowed.
+  - `_setup_shortcuts()` — registers **S** → `_key_current_editor_face_ctrl` and installs the shortcut filter.
+  - `show(*args, **kwargs)` — show the window, re-install the shortcut filter (a retained dock reuses the widget after a shutdown removed it) and sync the dock toggle button.
   - `_set_status(message, *, warning=False, error=False)` — set the status bar text/color.
 
 **Functions**
@@ -530,6 +534,26 @@ Shared base and utilities for all feature mixins.
 - `requires_editor(func)` — decorator: if `self.current_editor` is None, show a warning status and return `None` instead of running the handler.
 - `pause_active_trackers(func)` — decorator: wrap a mutation with `_stop_active_blendshape_trackers()` / `_start_active_blendshape_trackers()`.
 - `target_shape_names(shape_name, selected_names)` — resolve the ordered name list a multi-select handler should act on.
+
+---
+
+### `shortcutMixin.py`
+
+`EditorShortcutMixin(MainWindowMixin)` — claims single-key shortcuts while the
+editor window holds the focus. The window installs itself as an *application*
+event filter, so the key is seen before Maya's own hotkeys and before the focus
+widget's type-ahead/search handling.
+
+**Classes**
+- `EditorShortcutMixin(MainWindowMixin)`.
+  - `set_shortcut_handler(key, handler)` / `clear_shortcut_handlers()` — per-instance Qt key code → callback registry (created lazily in the instance `__dict__`, because the mixins never get to run `__init__`).
+  - `install_shortcut_filter()` / `dispose_shortcut_filter()` — idempotent application filter registration; `show()` re-installs it after a close disposed it.
+  - `_handle_editor_shortcut_event(event)` — the decision: only `KeyPress`/`ShortcutOverride` for a registered key, no Ctrl/Alt/Shift/Meta, no auto-repeat, focus inside this window, focus not a text-entry widget. `ShortcutOverride` is accepted without running the handler (keeps Maya's key), the handler runs once on the following `KeyPress`, and its exceptions are reported through `_set_status(..., error=True)`.
+  - `_focus_is_in_editor(widget)` — `widget is self or self.isAncestorOf(widget)`: docked and floating content count, Maya's viewport and unrelated top-level windows do not.
+  - `_is_text_entry_widget(widget)` — line edits (including the internal line edit of an editable combo box), spin boxes and multi-line editors keep every printable key.
+
+**Constants**
+- `BLOCKING_MODIFIERS`, `TEXT_ENTRY_CLASSES`, `TEXT_ENTRY_CLASS_NAMES` — the modifier mask and widget checks used by the rules above.
 
 ---
 
@@ -590,6 +614,7 @@ Shared base and utilities for all feature mixins.
 - `_update_window_title()`
 - `set_current_editor(name)` — switch the active editor (rebuilds UI/models/trackers).
 - `refresh_ui()` — refresh everything for the current editor.
+- `_key_current_editor_face_ctrl()` — **S** shortcut handler: keys every keyable channel of the active editor's `face_ctrl` at the current time through `BlueSteelEditor.key_face_ctrl()` and reports the channel count in the status bar. A missing editor, face control or keyable channel set produces a warning instead of an error.
 - `closeEvent(event)` — cleanup trackers on close.
 
 ---
@@ -903,6 +928,15 @@ or nest; dropping onto a group places the dragged items inside it. Work shapes
 behave the same way, and **Ctrl+G** groups the selected work shapes. The
 Work Shapes tree also handles **Ctrl+Alt+A**, which applies masked weight maps
 to the selected work shapes.
+
+**S** keys every keyable channel of the active editor's `face_ctrl`
+(`BlueSteelEditor.key_face_ctrl()`): one `setKeyframe` call for all the shape
+values at the current time, so a single undo removes them. The press is claimed
+from the application event filter (`shortcutMixin.py`) only while the focus is
+inside the Blue Steel window and outside a text-entry widget, and it is
+consumed, so Maya's own set-key hotkey does not also key the selection. Other
+single-key and modified shortcuts (Ctrl+S, Shift+S, the viewport's S) are
+untouched.
 
 ---
 

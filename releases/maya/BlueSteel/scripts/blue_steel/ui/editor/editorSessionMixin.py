@@ -688,6 +688,41 @@ class EditorSessionMixin(MainWindowMixin):
             self._controller_layout_window = None
         self._close_mirror_weights_dialog()
         self._dispose_trackers()
+        self.dispose_shortcut_filter()
+
+
+    def _key_current_editor_face_ctrl(self) -> None:
+        """Key every keyable channel of the current editor's face control.
+
+        Runs from the ``S`` shortcut while the Blue Steel window holds the
+        focus. The whole set of channels is keyed at the current time through
+        :meth:`BlueSteelEditor.key_face_ctrl`, so a single undo removes all of
+        the keys added by one press. Missing editors, controls and keyable
+        attributes are reported in the status bar instead of raising.
+
+        Returns:
+            None
+        """
+        editor = self.current_editor
+        if editor is None:
+            self._set_status("No system selected.", warning=True)
+            return
+        face_ctrl = editor.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            self._set_status(f"'{editor.name}' has no face control to key.", warning=True)
+            return
+        try:
+            keyed_attributes = editor.key_face_ctrl()
+        except Exception as error:  # noqa: BLE001 - reported in the status bar
+            self._set_status(f"Failed to key {face_ctrl}: {error}", error=True)
+            return
+        if not keyed_attributes:
+            self._set_status(f"'{face_ctrl}' has no keyable attributes.", warning=True)
+            return
+        current_frame = int(cmds.currentTime(query=True))
+        self._set_status(
+            f"Keyed {len(keyed_attributes)} channels on {face_ctrl} at frame {current_frame}."
+        )
 
 
     def _rearm_trackers_if_needed(self) -> None:

@@ -63,6 +63,7 @@ from .widgets import (
 
 from .editorOpsMixin import EditorOpsMixin
 from .editorSessionMixin import EditorSessionMixin
+from .shortcutMixin import EditorShortcutMixin
 from .shapesFeatureMixin import ShapesFeatureMixin
 from .splitSettingsUiMixin import SplitSettingsUiMixin
 from .editorUiMixin import EditorUiMixin
@@ -76,6 +77,7 @@ class MainWindow(
     MayaQWidgetDockableMixin,
     QMainWindow,
     EditorUiMixin,
+    EditorShortcutMixin,
     SplitSettingsUiMixin,
     EditorSessionMixin,
     ShapesFeatureMixin,
@@ -240,11 +242,41 @@ class MainWindow(
 
         self._build_ui()
         self._connect_ui_signals()
+        self._setup_shortcuts()
         self._setup_scene_editor_tracker()
         self._reload_editor_menu()
         self._select_first_available_editor()
         self._update_window_title()
 
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        """Claim the Blue Steel single-key shortcuts before Maya sees them.
+
+        The window installs itself as an application event filter, and the
+        shortcut decision lives in :class:`EditorShortcutMixin`. This override
+        has to be declared on ``MainWindow`` itself: Qt's base classes precede
+        the feature mixins in this class' method resolution order, so an
+        ``eventFilter`` defined only in a mixin would be shadowed.
+
+        Parameters:
+            watched (QObject): The object the event is being delivered to.
+            event (QEvent): The event being filtered.
+
+        Returns:
+            bool: ``True`` when the event was consumed by a shortcut.
+        """
+        if self._handle_editor_shortcut_event(event):
+            return True
+        return super().eventFilter(watched, event)
+
+    def _setup_shortcuts(self) -> None:
+        """Register the window shortcuts and install the shortcut filter.
+
+        Returns:
+            None
+        """
+        self.set_shortcut_handler(Qt.Key_S, self._key_current_editor_face_ctrl)
+        self.install_shortcut_filter()
 
     def _set_status(self, message: str, *, warning: bool = False, error: bool = False) -> None:
         self.status_bar.showMessage(message)
@@ -261,6 +293,7 @@ class MainWindow(
     def show(self, *args, **kwargs):
         """Show the window and sync the dock toggle button with the actual state."""
         result = super().show(*args, **kwargs)
+        self.install_shortcut_filter()
         self._refresh_dock_button_state()
         return result
 

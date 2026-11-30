@@ -1,3 +1,9 @@
+## What's new in v1.7.5
+
+### Editor shortcuts
+
+- **S keys the face control** - while the Blue Steel window holds the keyboard focus, **S** now sets a keyframe on every keyable attribute of the active editor's `face_ctrl` (`<editor>_face_CTRL`), i.e. all the shape values at the current time. The whole set is keyed in one `setKeyframe` call, so a single undo removes it. The press is claimed by a new application event filter (`ui/editor/shortcutMixin.EditorShortcutMixin`, installed by `MainWindow`, which owns the `eventFilter` override) and is consumed, so Maya's own set-key hotkey does not key the selection at the same time. The shortcut is skipped when modifiers are held, on auto-repeat, when the focus is outside the window (docked or floating) and when the focus is in a text-entry widget, so typing **S** in a search field, the inline rename editor or a spin box still works. `BlueSteelEditor.key_face_ctrl()` and `BlueSteelEditor.face_ctrl_keyable_attributes()` expose the keying and the attribute query, and the controller-layout window now reuses the latter instead of duplicating the `listAttr` call. Covered by `unittest/shortcutKeysUiUt.py`.
+
 ## What's new in v1.7.4
 
 Full diff of `v1.7.2` → `v1.7.4` (22 files, +3737 / -76).

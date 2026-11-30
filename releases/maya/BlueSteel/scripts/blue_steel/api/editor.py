@@ -822,6 +822,52 @@ class BlueSteelEditor(object):
             #self.set_primary_shape_value(shape, 0.0)
             cmds.setAttr(f"{self.face_ctrl}.{shape}", 0.0)
 
+    def face_ctrl_keyable_attributes(self):
+        """
+        Get the keyable attributes of the editor's face control.
+
+        The face control is created with its transformation and visibility
+        channels unkeyable, so the returned names are the shape values that can
+        be animated on the control. Returns an empty list when the editor has
+        no face control in the scene.
+
+        Returns:
+            list[str]: Sorted attribute names that can be keyed on the control.
+        Example:
+            >>> editor.face_ctrl_keyable_attributes()
+            ['jawOpen', 'lipCornerL']
+        """
+        face_ctrl = self.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            return []
+        attributes = cmds.listAttr(face_ctrl, keyable=True, scalar=True) or []
+        return sorted({str(attribute) for attribute in attributes})
+
+    @undoable
+    def key_face_ctrl(self):
+        """
+        Set a keyframe on every keyable attribute of the face control.
+
+        All the channels are keyed at the current time in a single
+        ``setKeyframe`` call, so the whole operation is one undo step. Nothing
+        is keyed when the editor has no face control in the scene or when the
+        control exposes no keyable attributes.
+
+        Returns:
+            list[str]: The attribute names that were keyed.
+        Example:
+            >>> editor.key_face_ctrl()
+            ['jawOpen', 'lipCornerL']
+        """
+        face_ctrl = self.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            return []
+        attributes = self.face_ctrl_keyable_attributes()
+        if not attributes:
+            return []
+        cmds.setKeyframe(face_ctrl, attribute=attributes)
+        return attributes
+
     def _store_current_pose(self):
         """
         Store the current pose of the Blue Steel rig.
