@@ -17,7 +17,7 @@
 
 ### Primary channel actions
 
-- **Add Key / Remove Key / Remove All Keys / Break Connections** - the Primaries tree context menu, the Shapes and Active Shapes menus (enabled only when primaries are selected) and both Sliders Drop Box menus (`views.add_primary_key_actions`, wired through `set_key_actions_callback`) now key the selected primary channels, cut the key at the current frame, cut every key of the channels, or break every incoming and outgoing connection of the channels - mirroring the channel box. They call the new undoable `BlueSteelEditor.key_shapes()`, `remove_shape_keys(current_frame_only=...)` and `break_shape_connections()`, which filter the selection with `face_ctrl_channels()` so mixed selections never fail, and report the affected channel count in the status bar while refreshing the cue immediately.
+- **Add Key / Remove Key / Remove All Keys / Break Connections** - the Primaries tree context menu, the Shapes and Active Shapes menus (enabled only when primaries are selected) and both Sliders Drop Box menus (`views.add_primary_key_actions`, wired through `set_key_actions_callback`) now key the selected primary channels, cut the key at the current frame, cut every key of the channels, or break only incoming connections to the face-control channels - mirroring the channel box. Outgoing connections to the main blendshape and rig network are preserved. They call the new undoable `BlueSteelEditor.key_shapes()`, `remove_shape_keys(current_frame_only=...)` and `break_shape_connections()`, which filter the selection with `face_ctrl_channels()` so mixed selections never fail, and report the affected channel count in the status bar while refreshing the cue immediately.
 
 ### Editor shortcuts
 

@@ -994,7 +994,9 @@ The same primaries expose
 **Remove All Keys** and **Break Connections** in the Primaries tree, the Shapes /
 Active Shapes menus and the Sliders Drop Box menus
 (`BlueSteelEditor.key_shapes()` / `remove_shape_keys()` /
-`break_shape_connections()`).
+`break_shape_connections()`). **Break Connections** disconnects only inputs to
+selected face-control channels, preserving their outputs to the main blendshape
+and rig network. Channels with no incoming connections are left unchanged.
 
 ---
 

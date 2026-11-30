@@ -870,7 +870,7 @@ class EditorSessionMixin(MainWindowMixin):
 
 
     def _on_primary_break_connections(self, primary_names) -> None:
-        """Break every connection of the selected primary channels.
+        """Break only input connections to the selected face-control channels.
 
         Parameters:
             primary_names (Sequence[str]): The primary shape names to break.
@@ -921,11 +921,11 @@ class EditorSessionMixin(MainWindowMixin):
                 broken = editor.break_shape_connections(channels)
                 if not broken:
                     self._set_status(
-                        "The selected primary channels had no connections to break.",
+                        "The selected primary channels had no input connections to break.",
                         warning=True,
                     )
                     return
-                message = f"Broke the connections of {len(broken)} primary channel(s)."
+                message = f"Broke input connections to {len(broken)} primary channel(s)."
             else:
                 return
         except Exception as error:  # noqa: BLE001 - reported in the status bar

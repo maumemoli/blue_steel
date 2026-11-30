@@ -972,12 +972,11 @@ class BlueSteelEditor(object):
     @undoable
     def break_shape_connections(self, shape_names):
         """
-        Break every connection of the given primary channels.
+        Break only incoming connections to the given face-control channels.
 
-        Both the incoming and the outgoing plugs of each face-control channel
-        are disconnected, mirroring the channel box's Break Connections: the
-        animation curves stop driving the channel and the channel stops driving
-        the blendshape weight / network.
+        As with the channel box's Break Connections, upstream drivers stop
+        driving the selected channels. Outgoing connections are preserved so
+        the face control continues to drive the blendshape weights / network.
 
         Parameters:
             shape_names (Iterable[str]): Shape/primary names to disconnect.
@@ -998,19 +997,9 @@ class BlueSteelEditor(object):
                 incoming = cmds.listConnections(plug, source=True, destination=False, plugs=True) or []
             except Exception:
                 incoming = []
-            try:
-                outgoing = cmds.listConnections(plug, source=False, destination=True, plugs=True) or []
-            except Exception:
-                outgoing = []
             for source_plug in dict.fromkeys(incoming):
                 try:
                     cmds.disconnectAttr(source_plug, plug)
-                    broken_channels.append(channel)
-                except Exception:
-                    continue
-            for destination_plug in dict.fromkeys(outgoing):
-                try:
-                    cmds.disconnectAttr(plug, destination_plug)
                     broken_channels.append(channel)
                 except Exception:
                     continue
