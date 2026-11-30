@@ -27,6 +27,16 @@ SHAPE_CUSTOM_COLORS = {
 # Accent used by the self-painted drag/drop insertion indicators (trees).
 DROP_INDICATOR_COLOR = "#5aa0f0"
 
+# Keyframe cue painted on primary rows, mirroring Maya's channel box: a light
+# red bar when the channel is animated without a key on the current frame and a
+# red bar when this frame has a key matching the live value. Unsaved edits
+# on keyed frames use light red too. The state strings must match
+# ``ControllerTracker.KEY_STATE_KEYED`` / ``KEY_STATE_ANIMATED``.
+KEY_CUE_ANIMATED_COLOR = "#b05c5c"
+KEY_CUE_KEYED_COLOR = "#d62828"
+KEY_STATE_KEYED = "keyed"
+KEY_STATE_ANIMATED = "animated"
+
 # Custom MIME types used for editor drag-and-drop.
 SHAPE_NAMES_MIME_TYPE = "application/x-blue-steel-shape-names"
 PRIMARY_TREE_MIME_TYPE = "application/x-qabstractitemmodeldatalist"

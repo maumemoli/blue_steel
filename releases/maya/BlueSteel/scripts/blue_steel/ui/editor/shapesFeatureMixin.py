@@ -418,6 +418,20 @@ class ShapesFeatureMixin(MainWindowMixin):
         clear_color_action = set_color_menu.addAction("Clear")
         menu.addSeparator()
         reset_deltas_action = menu.addAction("Reset Deltas")
+        primary_names = self._selected_primary_names(selected_shapes)
+        menu.addSeparator()
+        add_key_action = menu.addAction("Add Key")
+        remove_key_action = menu.addAction("Remove Key")
+        remove_all_keys_action = menu.addAction("Remove All Keys")
+        break_connections_action = menu.addAction("Break Connections")
+        for key_action in (
+            add_key_action,
+            remove_key_action,
+            remove_all_keys_action,
+            break_connections_action,
+        ):
+            key_action.setEnabled(bool(primary_names))
+        menu.addSeparator()
         delete_action = menu.addAction("Delete")
         if hasattr(menu, "exec"):
             selected_action = menu.exec(sender.mapToGlobal(pos))
@@ -445,6 +459,32 @@ class ShapesFeatureMixin(MainWindowMixin):
                 if self.blendshape_tracker is not None:
                     self.blendshape_tracker.start()
             self._set_status(f"Reset deltas for {len(selected_shapes)} shape(s).")
+        elif selected_action == add_key_action:
+            self._on_primary_add_key(primary_names)
+        elif selected_action == remove_key_action:
+            self._on_primary_remove_key(primary_names)
+        elif selected_action == remove_all_keys_action:
+            self._on_primary_remove_all_keys(primary_names)
+        elif selected_action == break_connections_action:
+            self._on_primary_break_connections(primary_names)
+
+
+    def _selected_primary_names(self, shape_names) -> List[str]:
+        """Return the selected names that are primary shapes of the editor.
+
+        Parameters:
+            shape_names (Sequence[str]): The selected shape names.
+
+        Returns:
+            List[str]: The subset that exists on the face control, in order.
+        """
+        if self.current_editor is None:
+            return []
+        try:
+            primary_name_set = {str(shape) for shape in self.current_editor.get_primary_shapes()}
+        except Exception:  # noqa: BLE001 - a broken editor has no primaries
+            return []
+        return [str(name) for name in shape_names or [] if str(name) in primary_name_set]
 
 
     def _on_add_inbetween_requested(self, primary_name: str) -> None:

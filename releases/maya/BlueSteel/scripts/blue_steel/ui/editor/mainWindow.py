@@ -103,6 +103,8 @@ class MainWindow(
         self.work_blendshape_tracker: Optional[BlendShapeNodeTracker] = None
         self.split_map_edit_blendshape_tracker: Optional[BlendShapeNodeTracker] = None
         self.split_attr_grp_tracker: Optional[ControllerTracker] = None
+        self.face_ctrl_tracker: Optional[ControllerTracker] = None
+        self._face_ctrl_key_states: Dict[str, str] = {}
         self._split_attr_refresh_pending = False
         self._hud_transform_gizmo = None
         self._split_attr_full_refresh_pending = False

@@ -90,7 +90,7 @@ The UI imports these domain classes/functions and treats them as a black box:
 | `TreeViewOrderingManager` | `api/treeViewOrderingManager.py` | Ordered group/leaf tree persisted in a container attribute; drives both the Primaries panel (`faceCtrlSorting`) and the Work Shapes panel (`workShapeSorting`). |
 | `BlueSteelEditorsTracker` | `api/trackers.py` | Tracks editor containers in the scene (add/remove/rename). |
 | `BlendShapeNodeTracker` | `api/trackers.py` | Tracks one blendshape node's weights/targets. |
-| `ControllerTracker` | `api/trackers.py` | Tracks a controller attribute group. |
+| `ControllerTracker` | `api/trackers.py` | Tracks a controller attribute group; with `track_keys=True` it also emits the key state of every animated channel (`keyStateChanged`) on frame changes, key/connection edits and any attribute write. Red means a key exists now AND its saved value matches the live value (`1e-6` relative/absolute tolerance). Dirty-channel checks are throttled to 16 ms; periodic polling compares curve names, ordered times and values. |
 | `Container` | `api/container.py` | Maya container wrapper. |
 | misc. util functions | `api/attrUtils.py`, `api/mayaUtils.py`, `api/shapeEditorUtils.py`, `api/logger.py`, `api/constants.py` | Low-level helpers (attributes, mesh points, undo, logging). |
 
@@ -105,6 +105,7 @@ All files live in `blue_steel/ui/editor/`.
 | `__init__.py` | Public entry: re-exports `MainWindow`, `show`, `get_maya_main_window`. |
 | `constants.py` | Colors, MIME types, Qt role ids, type-group ordering. |
 | `qt.py` | PySide2/PySide6 shim + small Qt helpers + cursor-safe `Splitter`. |
+| `timeNav.py` | Pure previous/next keyframe time resolution (`step_key_time`) for the Primaries footer. |
 | `models.py` | Qt item models and filter/sort proxy models; `PrimarySubsetProxyModel` is the drop-box name set. |
 | `delegates.py` | Row painting + slider drag handling (`SliderItemDelegate`). |
 | `views.py` | List/tree views, drag & drop, keyboard nav, icon hit-testing. |
@@ -275,7 +276,8 @@ Row painting and slider-drag logic.
   - `_is_lock_icon_visible(index)` / `_shows_mute_icon(index)` / `_is_work_edit_mode_icon_visible(index)` / `_panel_reserved_icon_slots()` / `_reserved_icon_slots(index)` — visibility helpers.
   - `_apply_selected_icon_rect(option, index)` / `_is_apply_selected_icon_visible(index)` / `_is_apply_selected_icon_enabled(index)` — the per-row **Apply Selected** button (`APPLY_SELECTED_ICON`, desaturated `APPLY_SELECTED_DISABLED_ICON` when disabled); it is only enabled when the row has connected driver shapes, and the Work Shapes delegate reserves two trailing icon slots (`_trailing_icon_slots`) so the driver disclosure never overlaps it.
   - `_draw_icon_pixmap(painter, icon_rect, icon)`
-  - `paint(painter, option, index)` — main paint routine.
+  - `_key_state(index)` — asks the hosting view's `key_state_provider` for the row's `"keyed"`/`"animated"` state (no model role, so a frame change is one `viewport().update()` instead of a `dataChanged` for every row).
+  - `paint(painter, option, index)` — main paint routine. After the value track it draws the keyframe cue bar (`KEY_CUE_WIDTH` wide) at the row's left slot: light red (`KEY_CUE_ANIMATED_COLOR`) for an animated channel without a key on the current frame, red (`KEY_CUE_KEYED_COLOR`) when the frame is on a key; a shape-type indicator shifts the cue right so a combo row shows both.
   - `createEditor(parent, option, index)` / `setEditorData(...)` / `setModelData(...)` / `updateEditorGeometry(...)` — inline editing. `createEditor` only builds an editor when the row is editable and the view opted in (or the delegate allows editing without the opt-in).
   - `editorEvent(event, model, option, index)` — handle icon clicks within rows; a double-click on the value rect of an opted-in view enters "value set mode" and other double-clicks fall through so the view pose/rename handlers still run.
   - `_set_drag_value_from_pos(model, x_pos)` — map a pointer x to a value.
@@ -304,6 +306,7 @@ Views and drag/keyboard behavior.
 
 **Functions**
 - `_is_slider_delegate(delegate)` — duck-type check for the slider-drag API (reload-safe, avoids `isinstance`).
+- `add_primary_key_actions(menu, callback)` — appends **Add Key**, **Remove Key**, **Remove All Keys** and **Break Connections** to a context menu and returns the action→id map; used by the Sliders Drop Box views (`PrimaryDropListView.set_key_actions_callback` / `PrimaryDropTreeWidget.set_key_actions_callback`).
 
 **Classes**
 
@@ -497,11 +500,11 @@ on a canvas, bound to Maya attributes).
   - `_on_slider_ui_changed(value)` / `_on_quad_ui_changed(value)`
   - `_plug_for_attr(attr_name)` / `_set_attr_value(attr_name, value)` / `_get_attr_value(attr_name)`
   - `_apply_controller_to_attrs(controller)` / `_refresh_controller_values_from_attrs()` / `_bound_attr_names()`
-  - `_kill_script_jobs()` / `_on_external_attr_changed()` / `_rebuild_attr_script_jobs()`
+  - `_kill_script_jobs()` / `_on_external_attr_changed()` / `_rebuild_attr_script_jobs()` — one attribute-only `ControllerTracker` per window plus one time-change job (when available), replacing per-binding jobs. Both queue a non-restarting 16 ms value-refresh timer. A bounded 250 ms poll covers missed evaluation events. Each pass caches shared binding reads and skips unchanged/interacting widgets; drag moves no longer rebuild callbacks or scan the hidden settings list.
   - `_serialized_layout()` / `_persist_layout_to_container()` / `_load_layout_from_editor()`
   - `_save_layout_to_file()` / `_load_layout_from_file()`
   - `_on_cancel_edit()` / `_on_canvas_changed()` / `_frame_all_controllers_on_open()`
-  - `showEvent(event)` / `closeEvent(event)`
+  - `showEvent(event)` / `hideEvent(event)` / `closeEvent(event)` — stop tracking/timers when hidden or closed, and restore them on reopen.
 
 ---
 
@@ -519,6 +522,16 @@ The main editor window and entry point.
 
 **Functions**
 - `show() -> MainWindow` — return the existing singleton window or create it (parented to Maya's main window). This is the entry point used by `blue_steel.show()`.
+
+---
+
+### `timeNav.py`
+
+Pure timeline navigation used by the Primaries footer. No Qt or Maya imports, so it is unit tested headlessly (`unittest/keyNavigationUiUt.py`).
+
+**Functions**
+- `step_key_time(key_times, current_time, direction=1)` — the neighbouring key time: forward takes the first key strictly after the current frame (the smallest key when past the last one), backward the last key strictly before it (the largest key when before the first), so navigation wraps at both ends. Returns `None` for an empty sequence; a single key resolves to itself so the caller can report that nothing moved. Sorting/de-duplication happen inside, and a `TIME_TOLERANCE` of `1e-6` keeps sub-frame keys stable.
+- `TIME_TOLERANCE` — the frame comparison tolerance.
 
 ---
 
@@ -568,18 +581,20 @@ widget's type-ahead/search handling.
 - `_set_dock_button_state(docked)` — update the dock/undock button.
 - `_dock_to_maya_panel()` — dock the window into a Maya panel.
 - `_toggle_docking()` — toggle docked state.
-- `_build_ui()` — build the entire window (tabs, panels, toolbars, splitters). Creates `PrimaryDropTreeWidget` for the Sliders Drop Box and installs `SliderItemDelegate` via `setItemDelegateForColumn(0, ...)`.
+- `_build_ui()` — build the entire window (tabs, panels, toolbars, splitters). Creates `PrimaryDropTreeWidget` for the Sliders Drop Box and installs `SliderItemDelegate` via `setItemDelegateForColumn(0, ...)`. The Primaries footer holds an icon-only row (**Previous Keyframe** / **Select Controller** / **Zero All** / **Next Keyframe**, via `_create_footer_button`) above the `Items: N` label; the four buttons share the available width equally (stretch factor 1 each) and grow/shrink with the panel, while their height stays at 26px. Select Controller and Zero All no longer live in the tools panel's *Editor* section.
 - `showEvent(event)` — first-show hook.
 - `_schedule_initial_splitter_layout()` / `_apply_initial_splitter_layout()` — set initial splitter sizes.
 - `_apply_primaries_branch_icons()` — apply folder/branch icons.
 - `_is_primary_tree_folder_item(item)` / `_update_primary_tree_folder_icon(item)`
 - `_on_primaries_item_expanded(item)` / `_on_primaries_item_collapsed(item)` / `_on_primaries_item_clicked(item, column)` / `_on_primaries_item_double_clicked(item, column)`
-- `_show_primaries_context_menu(pos)`
+- `_show_primaries_context_menu(pos)` — leaf menus carry **Add Key**, **Remove Key**, **Remove All Keys** and **Break Connections** between *Split Selected Primaries* and *Delete*, wired to the `_on_primary_*` handlers.
 - `_on_add_inbetween_requested(primary_name)`
 - `_begin_inline_primary_rename(item)` / `_cancel_inline_primary_rename()` / `_commit_inline_primary_rename()`
 - `_build_tools_panel(parent_layout)`
 - `_create_tool_button(label, icon=None, *, track_enabled=True)`
-- `_connect_ui_signals()` — wire all widget signals to handlers. Connects `primary_drop_view.model().dataChanged` to `_on_primary_drop_tree_data_changed`.
+- `_create_footer_button(label, icon, tooltip)` — icon-only button for a panel footer row: constant 26px height, horizontal `QSizePolicy.Expanding` with a 24px floor, so the row stretches with the panel width; registered in `tool_buttons` (so it follows the editor enabled state) but never in `_tools_panel_buttons` (so the tools-panel compact mode cannot resize or blank it).
+- `_connect_ui_signals()` — wire all widget signals to handlers. Connects `primary_drop_view.model().dataChanged` to `_on_primary_drop_tree_data_changed`, ends by calling `_install_key_state_providers()`, and connects the Primaries footer (`previous_key_button`, `next_key_button`, `select_editor_button`).
+- `_install_key_state_providers()` — point the primary-bearing views (`primaries_view`, `primary_drop_view`, `shapes_view`, `active_shapes_view`) at `_key_state_for`, the delegate's `key_state_provider` hook for the keyframe cue.
 - `_on_main_splitter_moved(...)` / `_on_editor_splitter_moved(...)` / `resizeEvent(event)`
 - `_update_shapes_header_compact_mode()` / `_set_splitter_first_pane_size(splitter, target_width)`
 - `_on_split_groups_splitter_moved(...)` / `_set_split_group_buttons_compact_mode(compact)`
@@ -615,6 +630,12 @@ widget's type-ahead/search handling.
 - `set_current_editor(name)` — switch the active editor (rebuilds UI/models/trackers).
 - `refresh_ui()` — refresh everything for the current editor.
 - `_key_current_editor_face_ctrl()` — **S** shortcut handler: keys every keyable channel of the active editor's `face_ctrl` at the current time through `BlueSteelEditor.key_face_ctrl()` and reports the channel count in the status bar. A missing editor, face control or keyable channel set produces a warning instead of an error.
+- `_on_previous_keyframe_clicked()` / `_on_next_keyframe_clicked()` / `_step_face_ctrl_keyframe(direction)` — Primaries footer navigation: the key times of the whole face control (`BlueSteelEditor.face_ctrl_key_times()`), resolved by `timeNav.step_key_time` with wrap-around, then `cmds.currentTime(...)`; the frame change makes the keyframe cue follow. No keys, a single key, a missing control or no editor produce warnings.
+- `_setup_face_ctrl_tracker()` / `_clear_face_ctrl_tracker()` — own the `ControllerTracker(face_ctrl, track_keys=True)` that feeds the keyframe cue; set up from `set_current_editor`, re-armed by `_rearm_trackers_if_needed`, disposed by `_dispose_trackers`.
+- `_refresh_face_ctrl_key_states()` — immediate cache rebuild for the window's own key edits (S and key menus). Edits on existing curves need not produce a control-attribute callback; external edits also have the periodic polling fallback.
+- `_on_face_ctrl_key_states_changed(states)` / `_on_face_ctrl_deleted(node_name)` — store or clear the state map and repaint the cue views. The tracker batches attribute writes, compares live/saved values, and emits only when states change. No independent attribute/connection repaint hooks are needed.
+- `_key_state_for(shape_name)` — the `key_state_provider` installed on the primary-bearing views; returns `"keyed"`, `"animated"` or `""`.
+- `_on_primary_add_key(names)` / `_on_primary_remove_key(names)` / `_on_primary_remove_all_keys(names)` / `_on_primary_break_connections(names)` — context-menu actions routed through `_run_primary_channel_action(action, names)`, which filters the selection against the face control, calls the editor API and refreshes the cue (`_refresh_face_ctrl_key_states()`).
 - `closeEvent(event)` — cleanup trackers on close.
 
 ---
@@ -635,7 +656,7 @@ widget's type-ahead/search handling.
 - `_on_primaries_search_changed(terms)` / `_on_shapes_search_changed(terms)` / `_on_active_shapes_search_changed(terms)`
 - `_on_shape_model_data_changed(...)`
 - `_on_shapes_item_clicked(item, column)` / `_on_shapes_selection_changed()` / `_on_shapes_toggle_upstream_filter_requested()` / `_on_shapes_double_clicked(item, column)`
-- `_show_shapes_context_menu(pos)`
+- `_show_shapes_context_menu(pos)` — the Shapes / Active Shapes menus also list **Add Key**, **Remove Key**, **Remove All Keys** and **Break Connections**, enabled only when the selection contains primaries (`_selected_primary_names(shape_names)`).
 - `_set_shapes_custom_color(shape_names, color_hex)` / `_apply_shape_color_to_views(...)` / `_clear_shapes_custom_color(shape_names)`
 - `_on_shapes_item_expanded(item)` / `_on_shapes_item_collapsed(item)` / `_update_shapes_tree_group_icon(item)` / `_on_shapes_tree_data_changed(...)`
 - `_on_active_shapes_item_clicked(proxy_index)` / `_on_active_shapes_selection_changed(...)` / `_on_active_shapes_double_clicked(proxy_index)`
@@ -937,6 +958,43 @@ inside the Blue Steel window and outside a text-entry widget, and it is
 consumed, so Maya's own set-key hotkey does not also key the selection. Other
 single-key and modified shortcuts (Ctrl+S, Shift+S, the viewport's S) are
 untouched.
+
+**Previous Keyframe / Next Keyframe** (Primaries footer) step the timeline to
+the neighbouring key of the whole face control
+(`BlueSteelEditor.face_ctrl_key_times()` → `timeNav.step_key_time`), wrapping
+from the last key to the first and back. **Select Controller** and **Zero All**
+moved from the tools panel into the same footer row (selecting the face control
+via `editorOpsMixin.select_face_ctrl`, zeroing every shape via `zero_all`). The
+four footer buttons are equal-stretch (`addWidget(button, 1)`), so they scale
+with the Primaries panel width instead of keeping a fixed width.
+
+**Animated primary channels** show red (`KEY_CUE_KEYED_COLOR`) only when a key
+exists at the current frame and the live value matches its cached saved value
+within `1e-6` relative/absolute tolerance. Between keys, or after changing a pose
+without keying it, the bar is light red (`KEY_CUE_ANIMATED_COLOR`). Channels
+without animation have no cue. Restoring the saved value restores red.
+
+`ControllerTracker(track_keys=True)` caches key times AND values. Both UI
+consumers pass `read_values=False`, so callbacks report names without reading
+plugs or forcing DG evaluation (legacy consumers keep the default value signal).
+Its node attribute callback accumulates dirty channels; a non-restarting 16 ms timer
+checks only those channels against the cache, without a rig-wide query. Only
+changed state maps emit `keyStateChanged`, so repeated slider moves that remain
+light red cause no extra cue repaint. The delegate reads the shared state via
+`key_state_provider`; shape values continue using the blendshape value tracker.
+
+Connection callbacks rebuild key data. A periodic poll (250 ms, 500 ms above
+200 curves, paused in playback) compares curve names, ordered key times and
+values, catching value-only edits and equal-and-opposite time moves missed by
+the former count/time-sum fingerprint. Key edits on existing curves need not
+produce a control callback, so the window retains `refresh_key_states()` for
+its own S/menu key operations. External graph-editor/script edits use the poll.
+The same primaries expose
+**Add Key**, **Remove Key**,
+**Remove All Keys** and **Break Connections** in the Primaries tree, the Shapes /
+Active Shapes menus and the Sliders Drop Box menus
+(`BlueSteelEditor.key_shapes()` / `remove_shape_keys()` /
+`break_shape_connections()`).
 
 ---
 

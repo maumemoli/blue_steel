@@ -843,6 +843,30 @@ class BlueSteelEditor(object):
         attributes = cmds.listAttr(face_ctrl, keyable=True, scalar=True) or []
         return sorted({str(attribute) for attribute in attributes})
 
+    def face_ctrl_key_times(self):
+        """
+        Get every key time of the editor's face control.
+
+        A single ``keyframe`` query covers all the animated channels of the
+        control, so the result is the timeline positions a previous/next keyframe
+        navigation can jump to.
+
+        Returns:
+            list[float]: Sorted, de-duplicated key times in frames. Empty when
+                the control is missing or not animated.
+        Example:
+            >>> editor.face_ctrl_key_times()
+            [1.0, 12.0, 24.0]
+        """
+        face_ctrl = self.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            return []
+        try:
+            key_times = cmds.keyframe(face_ctrl, query=True, timeChange=True) or []
+        except Exception:
+            return []
+        return sorted({round(float(key_time), 6) for key_time in key_times})
+
     @undoable
     def key_face_ctrl(self):
         """
@@ -867,6 +891,130 @@ class BlueSteelEditor(object):
             return []
         cmds.setKeyframe(face_ctrl, attribute=attributes)
         return attributes
+
+    def face_ctrl_channels(self, shape_names):
+        """
+        Filter shape names down to the channels the face control owns.
+
+        Parameters:
+            shape_names (Iterable[str]): Shape/primary names to filter.
+
+        Returns:
+            list[str]: The names that exist as attributes on the face control,
+                de-duplicated and in the given order.
+        """
+        face_ctrl = self.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            return []
+        channels = []
+        for shape_name in shape_names or []:
+            name = str(shape_name)
+            if not name or not cmds.attributeQuery(name, node=face_ctrl, exists=True):
+                continue
+            channels.append(name)
+        return list(dict.fromkeys(channels))
+
+    @undoable
+    def key_shapes(self, shape_names):
+        """
+        Set a keyframe on the given primary channels of the face control.
+
+        All the channels are keyed at the current time in a single
+        ``setKeyframe`` call, so the operation is one undo step.
+
+        Parameters:
+            shape_names (Iterable[str]): Shape/primary names to key.
+
+        Returns:
+            list[str]: The channels that were keyed.
+        Example:
+            >>> editor.key_shapes(["jawOpen"])
+            ['jawOpen']
+        """
+        channels = self.face_ctrl_channels(shape_names)
+        if not channels:
+            return []
+        cmds.setKeyframe(self.face_ctrl, attribute=channels)
+        return channels
+
+    @undoable
+    def remove_shape_keys(self, shape_names, current_frame_only: bool = True):
+        """
+        Remove the keyframes of the given primary channels.
+
+        Parameters:
+            shape_names (Iterable[str]): Shape/primary names to unkey.
+            current_frame_only (bool): Remove only the key on the current frame
+                (channel-box style) when ``True``; remove every key of the
+                channels when ``False``.
+
+        Returns:
+            list[str]: The channels that were cut.
+        Example:
+            >>> editor.remove_shape_keys(["jawOpen"])
+            ['jawOpen']
+        """
+        channels = self.face_ctrl_channels(shape_names)
+        if not channels:
+            return []
+        if current_frame_only:
+            current_frame = cmds.currentTime(query=True)
+            cmds.cutKey(
+                self.face_ctrl,
+                attribute=channels,
+                time=(current_frame, current_frame),
+                clear=True,
+            )
+        else:
+            cmds.cutKey(self.face_ctrl, attribute=channels)
+        return channels
+
+    @undoable
+    def break_shape_connections(self, shape_names):
+        """
+        Break every connection of the given primary channels.
+
+        Both the incoming and the outgoing plugs of each face-control channel
+        are disconnected, mirroring the channel box's Break Connections: the
+        animation curves stop driving the channel and the channel stops driving
+        the blendshape weight / network.
+
+        Parameters:
+            shape_names (Iterable[str]): Shape/primary names to disconnect.
+
+        Returns:
+            list[str]: The channels that had at least one connection broken.
+        Example:
+            >>> editor.break_shape_connections(["jawOpen"])
+            ['jawOpen']
+        """
+        channels = self.face_ctrl_channels(shape_names)
+        if not channels:
+            return []
+        broken_channels = []
+        for channel in channels:
+            plug = f"{self.face_ctrl}.{channel}"
+            try:
+                incoming = cmds.listConnections(plug, source=True, destination=False, plugs=True) or []
+            except Exception:
+                incoming = []
+            try:
+                outgoing = cmds.listConnections(plug, source=False, destination=True, plugs=True) or []
+            except Exception:
+                outgoing = []
+            for source_plug in dict.fromkeys(incoming):
+                try:
+                    cmds.disconnectAttr(source_plug, plug)
+                    broken_channels.append(channel)
+                except Exception:
+                    continue
+            for destination_plug in dict.fromkeys(outgoing):
+                try:
+                    cmds.disconnectAttr(plug, destination_plug)
+                    broken_channels.append(channel)
+                except Exception:
+                    continue
+        return list(dict.fromkeys(broken_channels))
 
     def _store_current_pose(self):
         """

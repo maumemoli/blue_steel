@@ -24,6 +24,7 @@ from .qt import (
     QTimer,
     Qt,
 )
+from .timeNav import step_key_time
 
 
 class EditorSessionMixin(MainWindowMixin):
@@ -242,6 +243,109 @@ class EditorSessionMixin(MainWindowMixin):
         tracker = self.split_attr_grp_tracker
         self.split_attr_grp_tracker = None
         self._dispose_tracker(tracker)
+
+
+    def _setup_face_ctrl_tracker(self) -> None:
+        """Create and start the face-control keyframe tracker.
+
+        The tracker follows the animation of the active editor's face control
+        and emits the key state of every animated channel whenever the timeline
+        frame, a key or a connection changes, so the primaries can show a
+        channel-box-like cue.
+
+        Returns:
+            None
+        """
+        self._clear_face_ctrl_tracker()
+        if self.current_editor is None:
+            return
+        face_ctrl = self.current_editor.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            return
+        try:
+            tracker = ControllerTracker(face_ctrl, track_keys=True, read_values=False)
+        except ValueError:
+            return
+        tracker.keyStateChanged.connect(self._on_face_ctrl_key_states_changed)
+        tracker.nodeDeleted.connect(self._on_face_ctrl_deleted)
+        self.face_ctrl_tracker = tracker
+        tracker.start()
+
+
+    def _clear_face_ctrl_tracker(self) -> None:
+        """Dispose the face-control keyframe tracker and clear its cue states.
+
+        Returns:
+            None
+        """
+        tracker = self.face_ctrl_tracker
+        self.face_ctrl_tracker = None
+        self._dispose_tracker(tracker)
+        self._face_ctrl_key_states = {}
+        self._refresh_key_cue_views()
+
+
+    def _on_face_ctrl_key_states_changed(self, states: dict) -> None:
+        """Store the new key states and repaint the rows that show them.
+
+        Parameters:
+            states (dict): Channel long name to ``"keyed"`` or ``"animated"``.
+
+        Returns:
+            None
+        """
+        self._face_ctrl_key_states = dict(states or {})
+        self._refresh_key_cue_views()
+
+
+    def _on_face_ctrl_deleted(self, _node_name: str) -> None:
+        """Clear the key cue when the tracked face control disappears.
+
+        Parameters:
+            _node_name (str): Name of the deleted node (unused).
+
+        Returns:
+            None
+        """
+        self.face_ctrl_tracker = None
+        self._face_ctrl_key_states = {}
+        self._refresh_key_cue_views()
+
+
+    def _key_state_for(self, shape_name: str) -> str:
+        """Return the key cue state of a primary channel.
+
+        Installed as the ``key_state_provider`` of the primary-bearing views and
+        called by the item delegate while painting.
+
+        Parameters:
+            shape_name (str): The row's shape name.
+
+        Returns:
+            str: ``"keyed"``, ``"animated"`` or an empty string.
+        """
+        return self._face_ctrl_key_states.get(str(shape_name), "")
+
+
+    def _refresh_key_cue_views(self) -> None:
+        """Repaint every view that draws the primary key cue.
+
+        Returns:
+            None
+        """
+        for view_name in (
+            "primaries_view",
+            "primary_drop_view",
+            "shapes_view",
+            "active_shapes_view",
+        ):
+            view = getattr(self, view_name, None)
+            if view is None:
+                continue
+            try:
+                view.viewport().update()
+            except Exception:  # noqa: BLE001 - the C++ widget may be gone
+                continue
 
 
     def _schedule_split_attr_grp_value_refresh(self, attribute_name: str, _value) -> None:
@@ -555,6 +659,7 @@ class EditorSessionMixin(MainWindowMixin):
         """
         self._clear_blendshape_tracker()
         self._clear_split_attr_grp_tracker()
+        self._clear_face_ctrl_tracker()
         self._split_map_normalization_cache.clear()
         previous_editor = self.current_editor
         switching = previous_editor is None or previous_editor.container.name != name
@@ -607,6 +712,7 @@ class EditorSessionMixin(MainWindowMixin):
             self._reload_shapes_from_editor()
             self._setup_blendshape_tracker()
             self._setup_split_attr_grp_tracker()
+            self._setup_face_ctrl_tracker()
             self._update_tools_button_panel()
             self._reload_editor_menu()
             if self._controller_layout_window is not None:
@@ -663,6 +769,7 @@ class EditorSessionMixin(MainWindowMixin):
         """
         self._clear_blendshape_tracker()
         self._clear_split_attr_grp_tracker()
+        self._clear_face_ctrl_tracker()
         self._clear_scene_editor_tracker()
 
 
@@ -723,6 +830,191 @@ class EditorSessionMixin(MainWindowMixin):
         self._set_status(
             f"Keyed {len(keyed_attributes)} channels on {face_ctrl} at frame {current_frame}."
         )
+        self._refresh_face_ctrl_key_states()
+
+
+    def _on_primary_add_key(self, primary_names) -> None:
+        """Key the selected primary channels at the current frame.
+
+        Parameters:
+            primary_names (Sequence[str]): The primary shape names to key.
+
+        Returns:
+            None
+        """
+        self._run_primary_channel_action("add_key", primary_names)
+
+
+    def _on_primary_remove_key(self, primary_names) -> None:
+        """Remove the current-frame key of the selected primary channels.
+
+        Parameters:
+            primary_names (Sequence[str]): The primary shape names to unkey.
+
+        Returns:
+            None
+        """
+        self._run_primary_channel_action("remove_key", primary_names)
+
+
+    def _on_primary_remove_all_keys(self, primary_names) -> None:
+        """Remove every key of the selected primary channels.
+
+        Parameters:
+            primary_names (Sequence[str]): The primary shape names to unkey.
+
+        Returns:
+            None
+        """
+        self._run_primary_channel_action("remove_all_keys", primary_names)
+
+
+    def _on_primary_break_connections(self, primary_names) -> None:
+        """Break every connection of the selected primary channels.
+
+        Parameters:
+            primary_names (Sequence[str]): The primary shape names to break.
+
+        Returns:
+            None
+        """
+        self._run_primary_channel_action("break_connections", primary_names)
+
+
+    def _run_primary_channel_action(self, action: str, primary_names) -> None:
+        """Run a key/connection action on the selected primary channels.
+
+        Shared by the primaries tree, the shapes/active-shapes menus and the
+        Sliders Drop Box. The channels are filtered against the face control
+        first, so mixed selections never fail the whole operation, and the
+        keyframe cue is refreshed immediately afterwards.
+
+        Parameters:
+            action (str): ``"add_key"``, ``"remove_key"``, ``"remove_all_keys"``
+                or ``"break_connections"``.
+            primary_names (Sequence[str]): The selected primary shape names.
+
+        Returns:
+            None
+        """
+        editor = self.current_editor
+        if editor is None:
+            self._set_status("No system selected.", warning=True)
+            return
+        channels = editor.face_ctrl_channels(primary_names)
+        if not channels:
+            self._set_status("No primary channels selected.", warning=True)
+            return
+        try:
+            if action == "add_key":
+                editor.key_shapes(channels)
+                current_frame = int(cmds.currentTime(query=True))
+                message = f"Keyed {len(channels)} primary channel(s) at frame {current_frame}."
+            elif action == "remove_key":
+                editor.remove_shape_keys(channels, current_frame_only=True)
+                current_frame = int(cmds.currentTime(query=True))
+                message = f"Removed the key on frame {current_frame} from {len(channels)} primary channel(s)."
+            elif action == "remove_all_keys":
+                editor.remove_shape_keys(channels, current_frame_only=False)
+                message = f"Removed every key of {len(channels)} primary channel(s)."
+            elif action == "break_connections":
+                broken = editor.break_shape_connections(channels)
+                if not broken:
+                    self._set_status(
+                        "The selected primary channels had no connections to break.",
+                        warning=True,
+                    )
+                    return
+                message = f"Broke the connections of {len(broken)} primary channel(s)."
+            else:
+                return
+        except Exception as error:  # noqa: BLE001 - reported in the status bar
+            self._set_status(f"Primary channel action failed: {error}", error=True)
+            return
+        self._refresh_face_ctrl_key_states()
+        self._set_status(message)
+
+
+    def _refresh_face_ctrl_key_states(self) -> None:
+        """Recompute the keyframe cue right after the window changed keys.
+
+        Edits to existing curves need not produce a control-attribute callback.
+        Keep this immediate path for S and key menus; ordinary pose/slider
+        writes use the tracker's dirty-channel batch. External key edits also
+        have a periodic polling fallback.
+
+        Returns:
+            None
+        """
+        tracker = self.face_ctrl_tracker
+        if tracker is None:
+            return
+        try:
+            tracker.refresh_key_states()
+        except Exception:  # noqa: BLE001 - the cue update must never raise
+            pass
+
+
+    def _on_previous_keyframe_clicked(self) -> None:
+        """Jump to the previous keyframe of the face control.
+
+        Returns:
+            None
+        """
+        self._step_face_ctrl_keyframe(-1)
+
+
+    def _on_next_keyframe_clicked(self) -> None:
+        """Jump to the next keyframe of the face control.
+
+        Returns:
+            None
+        """
+        self._step_face_ctrl_keyframe(1)
+
+
+    def _step_face_ctrl_keyframe(self, direction: int) -> None:
+        """Move the timeline to the neighbouring face-control keyframe.
+
+        The key times are the union of every channel of the control, and the
+        navigation wraps around at the first/last key (see
+        :func:`blue_steel.ui.editor.timeNav.step_key_time`). The frame change is
+        emitted by Maya, so the keyframe cue follows the jump.
+
+        Parameters:
+            direction (int): ``1`` for the next keyframe, ``-1`` for the
+                previous one.
+
+        Returns:
+            None
+        """
+        editor = self.current_editor
+        if editor is None:
+            self._set_status("No system selected.", warning=True)
+            return
+        face_ctrl = editor.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            self._set_status(
+                "The selected system has no face control to navigate.", warning=True
+            )
+            return
+        key_times = editor.face_ctrl_key_times()
+        if not key_times:
+            self._set_status(f"'{face_ctrl}' has no keyframes.", warning=True)
+            return
+        current_frame = float(cmds.currentTime(query=True))
+        target_frame = step_key_time(key_times, current_frame, direction)
+        if target_frame is None:
+            self._set_status(f"'{face_ctrl}' has no keyframes.", warning=True)
+            return
+        if abs(target_frame - current_frame) < 1e-6:
+            self._set_status(
+                f"'{face_ctrl}' has a single keyframe (frame {target_frame:g}).",
+                warning=True,
+            )
+            return
+        cmds.currentTime(target_frame, edit=True)
+        self._set_status(f"Frame {target_frame:g}.")
 
 
     def _rearm_trackers_if_needed(self) -> None:
@@ -745,6 +1037,8 @@ class EditorSessionMixin(MainWindowMixin):
             self._setup_blendshape_tracker()
         if self.split_attr_grp_tracker is None:
             self._setup_split_attr_grp_tracker()
+        if self.face_ctrl_tracker is None:
+            self._setup_face_ctrl_tracker()
 
 
     def _on_window_destroyed(self, *_args) -> None:

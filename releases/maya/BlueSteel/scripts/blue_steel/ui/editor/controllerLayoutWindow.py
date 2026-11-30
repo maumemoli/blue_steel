@@ -6,6 +6,7 @@ import json
 from maya import cmds
 
 from ... import env
+from ...api.trackers import ControllerTracker
 
 if env.ENVIRONMENT.MAYA_VERSION > 2024:
     from PySide6.QtCore import QMimeData, QPoint, QRect, Qt, QTimer, Signal
@@ -1345,10 +1346,14 @@ class ControllerLayoutWindow(QWidget):
         self.save_file_button.clicked.connect(self._save_layout_to_file)
         self.load_file_button.clicked.connect(self._load_layout_from_file)
 
+        self._attribute_tracker = None
+        self._value_refresh_timer = QTimer(self)
+        self._value_refresh_timer.setSingleShot(True)
+        self._value_refresh_timer.setInterval(16)
+        self._value_refresh_timer.timeout.connect(self._refresh_controller_values_from_attrs)
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(250)
-        self._poll_timer.timeout.connect(self._refresh_controller_values_from_attrs)
-        self._poll_timer.start()
+        self._poll_timer.timeout.connect(self._on_external_attr_changed)
 
         self._populate_attr_combos()
         self.sidebar.setVisible(False)
@@ -1597,24 +1602,34 @@ class ControllerLayoutWindow(QWidget):
             self._set_attr_value(controller.attr_down, max(0.0, -controller.y))
 
     def _refresh_controller_values_from_attrs(self) -> None:
+        # Read shared bindings once per batch, not once per callback/widget.
+        values = {}
+
+        def read_value(name: str) -> Optional[float]:
+            if name not in values:
+                values[name] = self._get_attr_value(name) if name else None
+            return values[name]
+
         for controller in self.canvas.controllers():
             if controller.is_interacting():
                 continue
             if isinstance(controller, SliderControllerWidget):
                 if controller.two_way:
-                    p = self._get_attr_value(controller.primary_attr) or 0.0
-                    s = self._get_attr_value(controller.secondary_attr) or 0.0
-                    controller.set_value(p - s, emit=False)
+                    p = read_value(controller.primary_attr) or 0.0
+                    s = read_value(controller.secondary_attr) or 0.0
+                    if abs(controller.value - (p - s)) > 1e-6:
+                        controller.set_value(p - s, emit=False)
                 else:
-                    p = self._get_attr_value(controller.primary_attr)
-                    if p is not None:
+                    p = read_value(controller.primary_attr)
+                    if p is not None and abs(controller.value - p) > 1e-6:
                         controller.set_value(p, emit=False)
             elif isinstance(controller, QuadControllerWidget):
-                right = self._get_attr_value(controller.attr_right) or 0.0
-                left = self._get_attr_value(controller.attr_left) or 0.0
-                up = self._get_attr_value(controller.attr_up) or 0.0
-                down = self._get_attr_value(controller.attr_down) or 0.0
-                controller.set_xy(left - right, up - down, emit=False)
+                right = read_value(controller.attr_right) or 0.0
+                left = read_value(controller.attr_left) or 0.0
+                up = read_value(controller.attr_up) or 0.0
+                down = read_value(controller.attr_down) or 0.0
+                if abs(controller.x - (left - right)) > 1e-6 or abs(controller.y - (up - down)) > 1e-6:
+                    controller.set_xy(left - right, up - down, emit=False)
 
     def _bound_attr_names(self) -> Set[str]:
         attrs: Set[str] = set()
@@ -1636,6 +1651,11 @@ class ControllerLayoutWindow(QWidget):
         return attrs
 
     def _kill_script_jobs(self) -> None:
+        self._value_refresh_timer.stop()
+        if self._attribute_tracker is not None:
+            self._attribute_tracker.kill()
+            self._attribute_tracker.deleteLater()
+            self._attribute_tracker = None
         for job in self._script_jobs:
             try:
                 if cmds.scriptJob(exists=job):
@@ -1644,20 +1664,37 @@ class ControllerLayoutWindow(QWidget):
                 pass
         self._script_jobs = []
 
-    def _on_external_attr_changed(self) -> None:
-        self._refresh_controller_values_from_attrs()
+    def _on_external_attr_changed(self, *_args) -> None:
+        """Coalesce node writes/time changes; never query the DG in a callback.
+
+        Returns:
+            None
+        """
+        if self.isVisible() and not self._value_refresh_timer.isActive():
+            self._value_refresh_timer.start()
 
     def _rebuild_attr_script_jobs(self) -> None:
+        """Watch one control node, rather than installing a job per binding.
+
+        Returns:
+            None
+        """
         self._kill_script_jobs()
-        for attr_name in sorted(self._bound_attr_names()):
-            plug = self._plug_for_attr(attr_name)
-            if plug is None:
-                continue
-            try:
-                job = cmds.scriptJob(attributeChange=[plug, self._on_external_attr_changed], protected=True)
+        if not self.isVisible():
+            return
+        editor = self._current_editor()
+        ctrl = getattr(editor, 'face_ctrl', None)
+        if not ctrl or not cmds.objExists(ctrl):
+            return
+        self._attribute_tracker = ControllerTracker(ctrl, parent=self, read_values=False)
+        self._attribute_tracker.attributeChanged.connect(self._on_external_attr_changed)
+        self._attribute_tracker.start()
+        try:
+            job = cmds.scriptJob(event=['timeChanged', self._on_external_attr_changed], protected=True)
+            if job is not None:  # scriptJob is unavailable in Maya batch mode
                 self._script_jobs.append(int(job))
-            except Exception:
-                continue
+        except RuntimeError:
+            pass  # the bounded polling fallback still follows evaluated values
 
     def _serialized_layout(self) -> str:
         return json.dumps(self.canvas.serialize(), ensure_ascii=True, indent=2)
@@ -1756,8 +1793,7 @@ class ControllerLayoutWindow(QWidget):
 
     def _on_canvas_changed(self) -> None:
         if self._edit_mode:
-            self._refresh_settings_panel_from_selected()
-            self._rebuild_attr_script_jobs()
+            # Moving/resizing controls changes no attribute bindings.
             return
 
         if self._suspend_attr_push:
@@ -1783,7 +1819,8 @@ class ControllerLayoutWindow(QWidget):
                         self._apply_controller_to_attrs(target)
             else:
                 self._apply_controller_to_attrs(controller)
-        self._refresh_settings_panel_from_selected()
+        # The settings sidebar is hidden in interaction mode. Refreshing it
+        # here scanned/reselected the entire primary list on every mouse move.
 
     def _frame_all_controllers_on_open(self) -> None:
         self.canvas.frame_all_controllers(padding=20)
@@ -1791,11 +1828,17 @@ class ControllerLayoutWindow(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self._poll_timer.start()
         self._populate_attr_combos()
         self._load_layout_from_editor()
         self._rebuild_attr_script_jobs()
         self._refresh_controller_values_from_attrs()
         QTimer.singleShot(0, self._frame_all_controllers_on_open)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._kill_script_jobs()
+        self._poll_timer.stop()
+        super().hideEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._kill_script_jobs()

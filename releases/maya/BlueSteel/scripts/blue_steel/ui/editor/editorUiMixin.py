@@ -30,6 +30,8 @@ from ..common.icons import (
     REFRESH_ICON,
     RENAME_ICON,
     MUTE_OFF_ICON,
+    NEXT_KEY,
+    PREV_KEY,
     SELECT_ICON,
     UP_ARROW_ICON,
     ZERO_VALUE_ICON,
@@ -135,6 +137,38 @@ class EditorUiMixin(MainWindowMixin):
         button.setStyleSheet("padding: 0px;")
         button.setFixedHeight(height)
 
+
+    def _create_footer_button(self, label: str, icon: Optional[QIcon], tooltip: str) -> QPushButton:
+        """Create an icon-only button for a panel footer row.
+
+        The button is registered in ``tool_buttons`` so
+        :meth:`_update_tools_button_panel` enables it with the active editor, but
+        it is deliberately kept out of ``_tools_panel_buttons``: the tools-panel
+        compact mode must not clear its icon size or resize it.
+
+        Parameters:
+            label (str): Accessible label, also used as the plain tooltip when
+                ``tooltip`` is empty.
+            icon (Optional[QIcon]): The button icon.
+            tooltip (str): The tooltip text.
+
+        Returns:
+            QPushButton: An icon-only button that stretches horizontally with the
+                panel and keeps a constant 26px height.
+        """
+        button = QPushButton()
+        button.setToolTip(tooltip or label)
+        if icon is not None and not icon.isNull():
+            button.setIcon(icon)
+            button.setIconSize(self._tools_panel_expanded_icon_size)
+        # The footer row shares the panel width between its buttons, so the width
+        # is left to the layout (with a small floor for very narrow panels) while
+        # the height stays fixed.
+        button.setMinimumWidth(24)
+        button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._prepare_toolbar_button(button, height=26)
+        self.tool_buttons.append(button)
+        return button
 
     def _create_work_tool_button(self, label: str, icon: QIcon) -> QPushButton:
         button = QPushButton()
@@ -662,9 +696,28 @@ class EditorUiMixin(MainWindowMixin):
         self.primaries_view.setItemDelegateForColumn(0, self._primaries_delegate)
 
         primaries_layout.addWidget(self.primaries_view, 1)
+        primaries_nav_layout = QHBoxLayout()
+        self._compact_layout(primaries_nav_layout)
+        self.previous_key_button = self._create_footer_button(
+            "Previous Keyframe", PREV_KEY, "Previous Keyframe"
+        )
+        self.select_editor_button = self._create_footer_button(
+            "Select Controller", SELECT_ICON, "Select Controller"
+        )
+        self.zero_all_button = self._create_footer_button(
+            "Zero All", ZERO_VALUE_ICON, "Set all the control values to zero."
+        )
+        self.next_key_button = self._create_footer_button(
+            "Next Keyframe", NEXT_KEY, "Next Keyframe"
+        )
+        primaries_nav_layout.addWidget(self.previous_key_button, 1)
+        primaries_nav_layout.addWidget(self.select_editor_button, 1)
+        primaries_nav_layout.addWidget(self.zero_all_button, 1)
+        primaries_nav_layout.addWidget(self.next_key_button, 1)
         primaries_footer_layout = QVBoxLayout()
         primaries_footer_layout.setContentsMargins(0, 0, 0, 0)
         primaries_footer_layout.setSpacing(0)
+        primaries_footer_layout.addLayout(primaries_nav_layout)
         self.primaries_info = QLabel("Items: 0")
         primaries_footer_layout.addWidget(self.primaries_info)
         primaries_layout.addLayout(primaries_footer_layout)
@@ -950,6 +1003,7 @@ class EditorUiMixin(MainWindowMixin):
         # driver instead of removing it from the box.
         self.primary_drop_view.set_driver_drop_resolver(self._resolve_primary_drop_driver_target)
         self.primary_drop_view.set_driver_drop_callback(self._connect_work_shape_drivers)
+        self.primary_drop_view.set_key_actions_callback(self._run_primary_channel_action)
 
         active_shapes_section = QGroupBox("Active Shapes")
         active_shapes_layout = QVBoxLayout(active_shapes_section)
@@ -1138,6 +1192,11 @@ class EditorUiMixin(MainWindowMixin):
             menu.addSeparator()
             split_selected_action = menu.addAction("Split Selected Primaries")
             menu.addSeparator()
+            add_key_action = menu.addAction("Add Key")
+            remove_key_action = menu.addAction("Remove Key")
+            remove_all_keys_action = menu.addAction("Remove All Keys")
+            break_connections_action = menu.addAction("Break Connections")
+            menu.addSeparator()
             delete_action = menu.addAction("Delete")
 
         if hasattr(menu, "exec"):
@@ -1158,6 +1217,14 @@ class EditorUiMixin(MainWindowMixin):
             self._group_selected_primaries()
         elif selected_action == split_selected_action:
             self._split_selected_shapes(self._selected_primary_tree_names())
+        elif selected_action == add_key_action:
+            self._on_primary_add_key(self._selected_primary_tree_names())
+        elif selected_action == remove_key_action:
+            self._on_primary_remove_key(self._selected_primary_tree_names())
+        elif selected_action == remove_all_keys_action:
+            self._on_primary_remove_all_keys(self._selected_primary_tree_names())
+        elif selected_action == break_connections_action:
+            self._on_primary_break_connections(self._selected_primary_tree_names())
         elif selected_action == delete_action:
             self.remove_selected_primaries()
 
@@ -1262,18 +1329,13 @@ class EditorUiMixin(MainWindowMixin):
         editor_frame_layout = FrameLayout("Editor")
         self._tools_panel_sections.append(editor_frame_layout)
         self._tools_panel_section_labels[editor_frame_layout] = "Editor"
-        self.select_editor_button = self._create_tool_button("Select Controller", SELECT_ICON)
         self.controller_layout_button = self._create_tool_button("Controller Layout", CONTROLLER_LAYOUT_ICON)
 
-        tooltip = "Set all the control values to zero."
-        self.zero_all_button = self._create_tool_button("Zero All", ZERO_VALUE_ICON, tooltip)
         tooltip = "Rename the selected object to match the current pose."
         self.rename_button = self._create_tool_button("Rename To Pose", RENAME_ICON, tooltip)
         tooltip = "Duplicate the base mesh and move to the side renaming it to the current pose."
         self.extract_at_pose_button = self._create_tool_button("Extract At Pose", DUPLICATE_ICON, tooltip)
-        editor_frame_layout.addWidget(self.select_editor_button)
         editor_frame_layout.addWidget(self.controller_layout_button)
-        editor_frame_layout.addWidget(self.zero_all_button)
         editor_frame_layout.addWidget(self.rename_button)
         editor_frame_layout.addWidget(self.extract_at_pose_button)
 
@@ -1464,6 +1526,8 @@ class EditorUiMixin(MainWindowMixin):
         if self.active_shapes_view.selectionModel() is not None:
             self.active_shapes_view.selectionModel().selectionChanged.connect(self._on_active_shapes_selection_changed)
         self.select_editor_button.clicked.connect(self.select_face_ctrl)
+        self.previous_key_button.clicked.connect(self._on_previous_keyframe_clicked)
+        self.next_key_button.clicked.connect(self._on_next_keyframe_clicked)
         self.controller_layout_button.clicked.connect(self._show_controller_layout_window)
         self.zero_all_button.clicked.connect(self.zero_all)
         self.rename_button.clicked.connect(self.rename_selected_mesh)
@@ -1567,6 +1631,27 @@ class EditorUiMixin(MainWindowMixin):
             self._split_map_weights_splitter.splitterMoved.connect(self._on_split_map_weights_splitter_moved)
         if self.main_tabs is not None:
             self.main_tabs.currentChanged.connect(self._on_main_tab_changed)
+        self._install_key_state_providers()
+
+
+    def _install_key_state_providers(self) -> None:
+        """Let the primary-bearing views paint the keyframe cue.
+
+        The item delegate asks its view for a ``key_state_provider`` while
+        painting, so pointing the views at the window keeps per-frame updates to
+        a ``viewport().update()`` instead of a model-wide ``dataChanged``.
+
+        Returns:
+            None
+        """
+        for view in (
+            self.primaries_view,
+            self.primary_drop_view,
+            self.shapes_view,
+            self.active_shapes_view,
+        ):
+            if view is not None:
+                view.key_state_provider = self._key_state_for
 
 
     def _on_main_splitter_moved(self, _pos: int, _index: int) -> None:

@@ -2,17 +2,17 @@ from .. import env
 from . import logger
 import logging
 from enum import auto, Enum
-from typing import List
+from typing import Dict, List, Set
 import traceback
 import maya.api.OpenMaya as om2
 import maya.OpenMaya as om
 import maya.OpenMayaUI as omui
 from maya import cmds
 if env.ENVIRONMENT.MAYA_VERSION > 2024:
-    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtCore import QObject, QTimer, Signal
 
 else:
-    from PySide2.QtCore import QObject, Signal
+    from PySide2.QtCore import QObject, QTimer, Signal
 
 class BlueSteelEditorsTracker(QObject):
     """
@@ -693,20 +693,88 @@ class ControllerTracker(QObject):
     Tracks attribute changes on a Maya node (e.g. a rig controller),
     emitting signals when user-defined attributes are added, removed,
     or when any attribute value changes.
+
+    With ``track_keys=True`` it also tracks the animation on the node: it keeps
+    a cache of the key times of every animated channel and emits
+    :attr:`keyStateChanged` whenever the current frame, a key or a connection
+    changes, so a UI can mark channels the way Maya's channel box does.
+
+    Example:
+        >>> tracker = ControllerTracker("characterA_face_CTRL", track_keys=True)
+        >>> tracker.keyStateChanged.connect(lambda states: print(states))
+        >>> tracker.start()
+        {'jawOpen': 'keyed', 'lipCornerL': 'animated'}
     """
 
     attributeChanged = Signal(str, object)  # attr partial name, new value
     attributeAdded = Signal(str)            # attr partial name
     attributeRemoved = Signal(str)          # attr partial name
     nodeDeleted = Signal(str)               # node name
+    keyStateChanged = Signal(dict)          # attr long name -> "keyed" | "animated"
+    connectionChanged = Signal(str, bool)   # attr partial name, connected
 
-    def __init__(self, node_name: str, parent=None):
+    #: Key on this frame whose saved value still matches the live channel.
+    KEY_STATE_KEYED = "keyed"
+    #: Animated channel between keys or with an unsaved value at a key.
+    KEY_STATE_ANIMATED = "animated"
+    #: Rounding applied to key times and the current time before comparing them.
+    KEY_TIME_PRECISION = 6
+    #: Base interval (ms) of the key-cache signature poll. One cheap query per
+    #: poll catches every key insertion/removal/move and any curve replaced or
+    #: deleted by an undo, a script or the graph editor; Maya exposes no usable
+    #: animation-edit message to Python (no ``MAnimMessage``, and a node-dirty
+    #: callback on every curve fires hundreds of times per frame while the
+    #: timeline evaluates).
+    KEY_POLL_INTERVAL = 250
+    #: Poll interval (ms) used once the node owns more curves than the
+    #: signature query stays cheap for.
+    KEY_POLL_INTERVAL_DENSE = 500
+    #: Curve count above which :attr:`KEY_POLL_INTERVAL_DENSE` is used.
+    KEY_POLL_DENSE_THRESHOLD = 200
+    #: Maximum update frequency for value-sensitive states during a drag.
+    #: Dirty channels are batched without querying or rebuilding animation.
+    KEY_ACTIVITY_INTERVAL = 16
+    KEY_VALUE_TOLERANCE = 1e-6
+
+    def __init__(self, node_name: str, parent=None, track_keys: bool = False, *, read_values: bool = True):
+        """Create the tracker for ``node_name``.
+
+        Parameters:
+            node_name (str): The node whose attributes are tracked.
+            parent (Optional[QObject]): Optional Qt parent.
+            track_keys (bool): Also track the animation (keys) of the node and
+                emit :attr:`keyStateChanged`. ``False`` keeps the original
+                attribute-only behaviour and registers no animation callbacks.
+            read_values (bool): Read the plug in attribute callbacks. Disable
+                for consumers that only schedule a deferred refresh; their
+                attributeChanged value is None, avoiding evaluation in callbacks.
+        """
         super().__init__(parent=parent)
         self._mobj = self._get_mobject(node_name)
         if self._mobj is None or self._mobj.isNull():
             raise ValueError(f"Node '{node_name}' not found.")
         self._fn_dep = om2.MFnDependencyNode(self._mobj)
         self._callback_ids = set()
+        self._track_keys = bool(track_keys)
+        self._read_values = bool(read_values)
+        self._key_times_by_attribute: Dict[str, Set[float]] = {}
+        self._key_values_by_attribute: Dict[str, Dict[float, float]] = {}
+        self._pending_key_attributes: Set[str] = set()
+        self._animated_curve_names: Set[str] = set()
+        self._cached_key_signature = None
+        self._last_emitted_states = None
+        self._key_refresh_timer = QTimer(self)
+        self._key_refresh_timer.setSingleShot(True)
+        self._key_refresh_timer.setInterval(0)
+        self._key_refresh_timer.timeout.connect(self._refresh_keys_and_emit)
+        self._key_poll_timer = QTimer(self)
+        self._key_poll_timer.setSingleShot(False)
+        self._key_poll_timer.setInterval(self.KEY_POLL_INTERVAL)
+        self._key_poll_timer.timeout.connect(self._poll_key_cache)
+        self._key_activity_timer = QTimer(self)
+        self._key_activity_timer.setSingleShot(True)
+        self._key_activity_timer.setInterval(self.KEY_ACTIVITY_INTERVAL)
+        self._key_activity_timer.timeout.connect(self._flush_attribute_key_states)
 
     # ------------------------------------------------------------------
     # Properties
@@ -717,6 +785,11 @@ class ControllerTracker(QObject):
         if self._fn_dep:
             return self._fn_dep.name()
         return "<deleted>"
+
+    @property
+    def track_keys(self) -> bool:
+        """Whether the tracker also follows the node's animation curves."""
+        return self._track_keys
 
     # ------------------------------------------------------------------
     # Helpers
@@ -734,23 +807,238 @@ class ControllerTracker(QObject):
     def _get_plug_value(self, plug: om2.MPlug):
         """Attempt to read a plug value as a Python object."""
         try:
-            api_type = plug.attribute().apiType()
-            if api_type in (om2.MFn.kDoubleLinearAttribute, om2.MFn.kFloatLinearAttribute,
-                            om2.MFn.kDoubleAngleAttribute, om2.MFn.kFloatAngleAttribute,
-                            om2.MFn.kDoubleAttribute, om2.MFn.kFloatAttribute):
-                return plug.asDouble()
-            elif api_type in (om2.MFn.kIntAttribute, om2.MFn.kLongAttribute, om2.MFn.kShortAttribute):
-                return plug.asInt()
-            elif api_type == om2.MFn.kBoolAttribute:
-                return plug.asBool()
-            elif api_type == om2.MFn.kEnumAttribute:
-                return plug.asInt()
-            elif api_type == om2.MFn.kStringAttribute:
+            # Numeric data types belong to MFnNumericData, not MFn.
+            # The old constants raised before reading any numeric value.
+            if plug.attribute().hasFn(om2.MFn.kTypedAttribute):
                 return plug.asString()
-            else:
-                return plug.asDouble()
+            if plug.attribute().hasFn(om2.MFn.kEnumAttribute):
+                return plug.asInt()
+            return plug.asDouble()
         except Exception:
             return None
+
+    def _long_attribute_name(self, attribute_name: str) -> str:
+        """Resolve an attribute name (possibly an alias) to its long name.
+
+        Blue Steel recovers AAL aliases on face-control channels, and
+        ``listConnections`` reports those aliases, so resolving them keeps the
+        emitted states keyed by the same long names the UI models use.
+
+        Parameters:
+            attribute_name (str): Attribute name or alias.
+
+        Returns:
+            str: The long attribute name, or the input when it cannot be
+                resolved.
+        """
+        try:
+            long_name = cmds.attributeQuery(attribute_name, node=self.node_name, longName=True)
+        except Exception:
+            return attribute_name
+        return str(long_name) if long_name else attribute_name
+
+    def _attribute_from_plug(self, plug_name: str) -> str:
+        """Return the long attribute name addressed by ``plug_name``.
+
+        Parameters:
+            plug_name (str): A plug such as ``"ns:ctrl.jawOpen"``.
+
+        Returns:
+            str: The long attribute name, or an empty string when the plug does
+                not address this tracker's node.
+        """
+        if "." not in plug_name:
+            return ""
+        node_part, attribute_part = plug_name.split(".", 1)
+        if node_part.split("|")[-1] != self.node_name:
+            return ""
+        attribute_name = attribute_part.split("[", 1)[0]
+        return self._long_attribute_name(attribute_name)
+
+    def _anim_curve_names(self) -> List[str]:
+        """Return the anim curves driving this node.
+
+        Returns:
+            List[str]: Curve names, empty when the node is not animated.
+        """
+        try:
+            curves = cmds.listConnections(
+                self.node_name, source=True, destination=False, type="animCurve"
+            ) or []
+        except Exception:
+            return []
+        return list(dict.fromkeys(str(curve) for curve in curves))
+
+    def _node_key_signature(self):
+        """Return a cheap fingerprint of the node's animation.
+
+        Ordered curve names, times and values catch value-only edits and
+        equal-and-opposite key moves that the old count/time-sum missed.
+        This fallback runs periodically, never once per attribute write.
+
+        Returns:
+            Optional[tuple]: Curve names, times and values, or None on failure.
+        """
+        try:
+            curves = cmds.listConnections(
+                self.node_name, source=True, destination=False, type="animCurve"
+            ) or []
+        except Exception:
+            return None
+        try:
+            times = (cmds.keyframe(curves, query=True, timeChange=True) or []) if curves else []
+            values = (cmds.keyframe(curves, query=True, valueChange=True) or []) if curves else []
+        except Exception:
+            return None
+        return (tuple(curves), tuple(times), tuple(values))
+
+    def _poll_key_cache(self) -> None:
+        """Rebuild the key cache when the animation signature changed.
+
+        Runs from the repeating poll timer: key edits are invisible to Python
+        while Maya evaluates, so the poll is the dependable trigger. It costs one
+        pair of queries per interval and nothing per frame.
+
+        Returns:
+            None
+        """
+        if not self._track_keys or self._mobj is None:
+            return
+        if self._key_refresh_timer.isActive():
+            return  # a refresh is already queued and will emit the new states
+        try:
+            if cmds.play(query=True, state=True):
+                return  # do not query the DG while the timeline is playing
+        except Exception:
+            pass
+        signature = self._node_key_signature()
+        if signature is None or signature == self._cached_key_signature:
+            return
+        self._refresh_keys_and_emit()
+
+    def _flush_attribute_key_states(self) -> None:
+        """Update only channels written in the last event burst, without a curve scan.
+
+        Returns:
+            None
+        """
+        attributes = self._pending_key_attributes
+        self._pending_key_attributes = set()
+        if attributes and self._callback_ids:
+            self._emit_key_states(attributes)
+
+    def _refresh_animation_cache(self) -> None:
+        """Rebuild the cached key times of every animated channel.
+
+        Curves are resolved once per refresh (not per frame): the node's anim
+        curves are listed, each curve is mapped back to its destination plug and
+        its key times are stored in a set so a frame change is a set lookup.
+
+        Returns:
+            None
+        """
+        self._key_times_by_attribute = {}
+        self._key_values_by_attribute = {}
+        self._animated_curve_names = set()
+        if not self._track_keys or self._mobj is None:
+            self._cached_key_signature = None
+            return
+        node_name = self.node_name
+        try:
+            curves = cmds.listConnections(
+                node_name, source=True, destination=False, type="animCurve"
+            ) or []
+        except Exception:
+            curves = []
+        for curve in dict.fromkeys(curves):
+            try:
+                destinations = cmds.listConnections(
+                    curve, source=False, destination=True, plugs=True
+                ) or []
+                key_times = cmds.keyframe(curve, query=True, timeChange=True) or []
+                key_values = cmds.keyframe(curve, query=True, valueChange=True) or []
+            except Exception:
+                continue
+            times = {round(float(time), self.KEY_TIME_PRECISION) for time in key_times}
+            if not times:
+                continue
+            self._animated_curve_names.add(str(curve))
+            for destination in destinations:
+                attribute_name = self._attribute_from_plug(str(destination))
+                if not attribute_name:
+                    continue
+                self._key_times_by_attribute.setdefault(attribute_name, set()).update(times)
+                self._key_values_by_attribute.setdefault(attribute_name, {}).update(
+                    (round(float(t), self.KEY_TIME_PRECISION), float(v))
+                    for t, v in zip(key_times, key_values)
+                )
+        self._cached_key_signature = self._node_key_signature()
+
+    def _emit_key_states(self, attributes: Set[str] | None = None) -> None:
+        """Emit value-sensitive states, deduplicated across all cue views.
+
+        Parameters:
+            attributes (Optional[Set[str]]): Dirty channels, or all on frame/cache changes.
+
+        Returns:
+            None
+        """
+        if not self._track_keys or self._mobj is None:
+            return
+        if not self._key_times_by_attribute:
+            if self._last_emitted_states != {}:
+                self._last_emitted_states = {}
+                self.keyStateChanged.emit({})
+            return
+        try:
+            current_frame = round(float(cmds.currentTime(query=True)), self.KEY_TIME_PRECISION)
+        except Exception:
+            return
+        states = dict(self._last_emitted_states or {}) if attributes is not None else {}
+        for name in (attributes if attributes is not None else self._key_times_by_attribute):
+            if name not in self._key_times_by_attribute:
+                continue
+            state = self.KEY_STATE_ANIMATED
+            saved_value = self._key_values_by_attribute.get(name, {}).get(current_frame)
+            if saved_value is not None:
+                try:
+                    value = self._fn_dep.findPlug(name, False).asDouble()
+                    if abs(value - saved_value) <= self.KEY_VALUE_TOLERANCE * max(1.0, abs(saved_value)):
+                        state = self.KEY_STATE_KEYED
+                except (RuntimeError, ValueError):
+                    pass
+            states[name] = state
+        if states == self._last_emitted_states:
+            return  # nothing changed: skip the repaint while scrubbing inside a hold
+        self._last_emitted_states = states
+        self.keyStateChanged.emit(states)
+
+    def _refresh_keys_and_emit(self) -> None:
+        """Rebuild the key cache and emit the refreshed states.
+
+        Returns:
+            None
+        """
+        self._key_activity_timer.stop()
+        self._pending_key_attributes.clear()
+        self._refresh_animation_cache()
+        self._emit_key_states()
+        if self._key_poll_timer.isActive():
+            self._start_key_poll()
+
+    def _schedule_key_refresh(self) -> None:
+        """Coalesce a key-cache refresh triggered by Maya callbacks.
+
+        Attribute and connection callbacks arrive in bursts (a key creation
+        fires a connection plus several sets), so the refresh is deferred to the
+        next event-loop turn instead of running for every callback.
+
+        Returns:
+            None
+        """
+        if not self._track_keys or self._mobj is None:
+            return
+        self._key_refresh_timer.start()
 
     # ------------------------------------------------------------------
     # Callback handlers
@@ -763,17 +1051,51 @@ class ControllerTracker(QObject):
 
         if message & om2.MNodeMessage.kAttributeAdded:
             self.attributeAdded.emit(plug.partialName())
+            self._schedule_key_refresh()
             return
 
         if message & om2.MNodeMessage.kAttributeRemoved:
             self.attributeRemoved.emit(plug.partialName())
+            self._schedule_key_refresh()
             return
+
+        if message & om2.MNodeMessage.kConnectionMade:
+            self.connectionChanged.emit(plug.partialName(), True)
+            self._schedule_key_refresh()
+
+        if message & om2.MNodeMessage.kConnectionBroken:
+            self.connectionChanged.emit(plug.partialName(), False)
+            self._schedule_key_refresh()
 
         if message & om2.MNodeMessage.kAttributeSet:
             if plug.isCompound:
                 return  # children fire individually; skip parent to avoid duplicates
-            value = self._get_plug_value(plug)
-            self.attributeChanged.emit(plug.partialName(), value)
+            name = plug.partialName(useLongNames=True, useAlias=False)
+            if self._track_keys and name in self._key_times_by_attribute:
+                self._pending_key_attributes.add(name)
+                # Throttle, do not restart: continuous drags must not starve it.
+                if not self._key_activity_timer.isActive():
+                    self._key_activity_timer.start()
+            self.attributeChanged.emit(name, self._get_plug_value(plug) if self._read_values else None)
+
+    def _on_time_changed(self, *args):
+        """Re-emit the key states when the timeline frame changes.
+
+        Uses cached key data, reading live plugs only for keys at this frame.
+        Attribute writes update only their dirty channels through the activity
+        timer. Connection changes and the fallback poll refresh key data.
+
+        Parameters:
+            *args: Maya event callback arguments (unused).
+
+        Returns:
+            None
+        """
+        if not self._track_keys or self._mobj is None:
+            return
+        if self._key_refresh_timer.isActive():
+            return  # the pending refresh emits the up-to-date states anyway
+        self._emit_key_states()
 
     def _on_node_removed(self, node_obj, client_data=None):
         """Triggered when the tracked node is removed from the scene."""
@@ -785,8 +1107,24 @@ class ControllerTracker(QObject):
     # Public API
     # ------------------------------------------------------------------
 
+    def refresh_key_states(self) -> None:
+        """Force a key-cache rebuild and emit the refreshed states.
+
+        Used by the UI after it changed keys or connections itself, so the cue
+        updates even when Maya coalesces or skips the animation callbacks.
+
+        Returns:
+            None
+        """
+        if not self._track_keys or self._mobj is None:
+            return
+        self._key_refresh_timer.stop()
+        self._refresh_keys_and_emit()
+
     def start(self):
-        """Register attribute change and node-removed callbacks."""
+        """Register the attribute, node-removed and (optionally) key callbacks."""
+        if self._callback_ids or self._mobj is None:
+            return
         attr_cb = om2.MNodeMessage.addAttributeChangedCallback(
             self._mobj,
             self._on_attribute_changed,
@@ -798,9 +1136,47 @@ class ControllerTracker(QObject):
         )
         self._callback_ids.add(attr_cb)
         self._callback_ids.add(node_removed_cb)
+        if self._track_keys:
+            try:
+                time_cb = om2.MEventMessage.addEventCallback("timeChanged", self._on_time_changed)
+                self._callback_ids.add(time_cb)
+            except Exception:
+                pass
+            self._refresh_keys_and_emit()
+            self._start_key_poll()
+
+    def _start_key_poll(self) -> None:
+        """Restart the key-signature poll with the interval matching the rig.
+
+        Dense rigs get the slower interval because the signature query scales
+        with the number of curves; sparse ones poll often enough to feel
+        immediate.
+
+        Returns:
+            None
+        """
+        curve_count = len(self._animated_curve_names)
+        interval = (
+            self.KEY_POLL_INTERVAL_DENSE
+            if curve_count > self.KEY_POLL_DENSE_THRESHOLD
+            else self.KEY_POLL_INTERVAL
+        )
+        self._key_poll_timer.setInterval(interval)
+        self._key_poll_timer.start()
 
     def stop(self):
-        """Remove all registered callbacks."""
+        """Remove all registered callbacks and clear the key cache."""
+        for timer in (self._key_refresh_timer, self._key_poll_timer, self._key_activity_timer):
+            try:
+                timer.stop()
+            except RuntimeError:
+                pass  # the C++ timer is gone already (window teardown, __del__)
+        self._pending_key_attributes.clear()
+        self._key_values_by_attribute = {}
+        self._key_times_by_attribute = {}
+        self._animated_curve_names = set()
+        self._cached_key_signature = None
+        self._last_emitted_states = None
         for cb_id in list(self._callback_ids):
             try:
                 om2.MMessage.removeCallback(cb_id)

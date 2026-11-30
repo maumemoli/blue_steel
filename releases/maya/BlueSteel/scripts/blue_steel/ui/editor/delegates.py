@@ -120,6 +120,36 @@ class SliderItemDelegate(QStyledItemDelegate):
     # When True the value area hugs the formatted value text instead of
     # stretching to the shared value-column width as the list resizes.
     _uses_fixed_value_width = False
+    # Keyframe cue bar (see ``constants.KEY_CUE_*``).
+    KEY_CUE_WIDTH = 4
+    KEY_CUE_GAP = 1
+
+    def _key_state(self, index) -> str:
+        """Return the keyframe cue state of the row.
+
+        The state comes from the hosting view's ``key_state_provider`` (a
+        callable taking a shape name and returning ``"keyed"``,
+        ``"animated"`` or nothing), which the editor window points at the live
+        face-control key states. Views without a provider never paint a cue,
+        and the indirection avoids per-frame ``dataChanged`` storms on the
+        shared model.
+
+        Parameters:
+            index (QModelIndex): The row being painted.
+
+        Returns:
+            str: ``"keyed"``, ``"animated"`` or an empty string.
+        """
+        provider = getattr(self.parent(), "key_state_provider", None)
+        if provider is None:
+            return ""
+        name = index.data(ShapeItemsModel.NameRole)
+        if not name:
+            return ""
+        try:
+            return str(provider(str(name)) or "")
+        except Exception:  # noqa: BLE001 - painting must never raise
+            return ""
 
     def _is_primary_tree_view(self) -> bool:
         parent_view = self.parent()
@@ -459,8 +489,14 @@ class SliderItemDelegate(QStyledItemDelegate):
             sel.setAlpha(60)
             painter.fillRect(option.rect, sel)
 
+        type_indicator_drawn = False
+        indicator_rect = QRect(
+            option.rect.left() + self._tree_row_indent(index) + 1,
+            option.rect.top() + 3,
+            self.KEY_CUE_WIDTH,
+            max(6, option.rect.height() - 6),
+        )
         if not self._hides_type_indicator:
-            indicator_rect = QRect(option.rect.left() + self._tree_row_indent(index) + 1, option.rect.top() + 3, 4, max(6, option.rect.height() - 6))
             indicator_color = QColor(0, 0, 0, 0)
             if is_driver_connected_work_shape:
                 # Maya-like driven-key cue for linked work shapes.
@@ -470,6 +506,9 @@ class SliderItemDelegate(QStyledItemDelegate):
                 indicator_color = QColor(220, 190, 76)
             if indicator_color.alpha() > 0:
                 painter.fillRect(indicator_rect, indicator_color)
+                type_indicator_drawn = True
+
+        key_state = self._key_state(index)
 
         if not self._hides_value_track:
             track_rect = value_rect.adjusted(0, 3, 0, -3)
@@ -488,6 +527,22 @@ class SliderItemDelegate(QStyledItemDelegate):
             if progress_width > 0:
                 progress_rect = QRect(track_rect.left(), track_rect.top(), progress_width, track_rect.height())
                 painter.fillRect(progress_rect, fill_color)
+
+        if key_state:
+            # Channel-box-like animation cue: light red when the channel is
+            # animated/modified, red when a key matches the live value. Painted after
+            # the value track so a narrow name column can never hide it, and
+            # next to the type indicator so both cues stay visible.
+            key_rect = QRect(indicator_rect)
+            key_rect.setWidth(self.KEY_CUE_WIDTH)
+            if type_indicator_drawn:
+                key_rect.moveLeft(indicator_rect.right() + 1 + self.KEY_CUE_GAP)
+            key_color = QColor(
+                constants.KEY_CUE_KEYED_COLOR
+                if key_state == constants.KEY_STATE_KEYED
+                else constants.KEY_CUE_ANIMATED_COLOR
+            )
+            painter.fillRect(key_rect, key_color)
 
         custom_color = model.data(index, ShapeItemsModel.ColorRole)
         if isinstance(custom_color, QColor) and custom_color.isValid():

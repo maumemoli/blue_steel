@@ -82,3 +82,5 @@ filter_active_values_icon_path = join_icons_path("filter_active_values_icon.svg"
 FILTER_ACTIVE_VALUES_ICON = QIcon(filter_active_values_icon_path)
 SOFT_MOD_ICON = colorize_icon(QIcon(":/softMod.png"))
 SPLIT_ICON = colorize_icon(QIcon(":/split.png"))
+NEXT_KEY = colorize_icon(QIcon(":/timenext.png"))
+PREV_KEY = colorize_icon(QIcon(":/timeprev.png"))

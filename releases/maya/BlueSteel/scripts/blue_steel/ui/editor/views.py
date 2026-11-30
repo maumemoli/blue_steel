@@ -96,6 +96,34 @@ def _is_slider_delegate(delegate) -> bool:
     return hasattr(delegate, "external_drag_start") and hasattr(delegate, "is_drag_active")
 
 
+def add_primary_key_actions(menu: QMenu, callback) -> Dict[object, str]:
+    """Append the primary key/connection actions to a context menu.
+
+    The entries mirror Maya's channel box menu: key the selected primary
+    channels, cut the key of the current frame, cut every key, or break every
+    connection of the channels.
+
+    Parameters:
+        menu (QMenu): The context menu being built.
+        callback (Optional[Callable[[str, List[str]], None]]): Handler called
+            with the action id and the selected names. When ``None`` the
+            entries are not added at all.
+
+    Returns:
+        Dict[object, str]: Action to action id map, empty when no callback was
+            provided.
+    """
+    if callback is None:
+        return {}
+    menu.addSeparator()
+    return {
+        menu.addAction("Add Key"): "add_key",
+        menu.addAction("Remove Key"): "remove_key",
+        menu.addAction("Remove All Keys"): "remove_all_keys",
+        menu.addAction("Break Connections"): "break_connections",
+    }
+
+
 def build_trash_cursor(device_pixel_ratio: float = 1.0) -> QCursor:
     """Build the high-contrast trash-bin cursor used for drag-out removal.
 
@@ -340,11 +368,26 @@ class PrimaryDropListView(SliderDragViewMixin, QListView):
         super().__init__(parent)
         self._drop_callback = drop_callback
         self._remove_callback = remove_callback
+        self._key_actions_callback = None
         self._icon_click_active = False
         self.setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DropOnly)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
+
+    def set_key_actions_callback(self, callback) -> None:
+        """Set the callback that runs the primary key/connection actions.
+
+        Parameters:
+            callback (Optional[Callable[[str, List[str]], None]]): Called with
+                ``"add_key"``, ``"remove_key"``, ``"remove_all_keys"`` or
+                ``"break_connections"`` and the selected names. ``None`` hides
+                the actions from the context menu.
+
+        Returns:
+            None
+        """
+        self._key_actions_callback = callback
 
     def _selected_shape_names(self) -> List[str]:
         model = self.model()
@@ -374,6 +417,7 @@ class PrimaryDropListView(SliderDragViewMixin, QListView):
 
         menu = QMenu(self)
         remove_action = menu.addAction("Remove Selected from Sliders Drop Box")
+        key_actions = add_primary_key_actions(menu, self._key_actions_callback)
         if hasattr(menu, "exec"):
             selected_action = menu.exec(self.viewport().mapToGlobal(pos))
         else:
@@ -381,6 +425,8 @@ class PrimaryDropListView(SliderDragViewMixin, QListView):
 
         if selected_action == remove_action and self._remove_callback is not None:
             self._remove_callback(selected_names)
+        elif selected_action in key_actions:
+            self._key_actions_callback(key_actions[selected_action], selected_names)
 
     def _shape_names_from_mime(self, mime_data: QMimeData) -> List[str]:
         if mime_data is None:
@@ -1896,6 +1942,7 @@ class PrimaryDropTreeWidget(OutsideRemovalDragMixin, PrimaryTreeWidget):
         super().__init__(parent)
         self._drop_callback = drop_callback
         self._remove_callback = remove_callback
+        self._key_actions_callback = None
         self._icon_click_active = False
         # A resolver maps a global pointer to a Work Shape receiver; a callback
         # connects the dragged sliders as drivers of that receiver. When both
@@ -1936,6 +1983,20 @@ class PrimaryDropTreeWidget(OutsideRemovalDragMixin, PrimaryTreeWidget):
                 position and returns the Work Shape name under it, or ``None``.
         """
         self._driver_drop_resolver = resolver
+
+    def set_key_actions_callback(self, callback) -> None:
+        """Set the callback that runs the primary key/connection actions.
+
+        Parameters:
+            callback (Optional[Callable[[str, List[str]], None]]): Called with
+                ``"add_key"``, ``"remove_key"``, ``"remove_all_keys"`` or
+                ``"break_connections"`` and the selected names. ``None`` hides
+                the actions from the context menu.
+
+        Returns:
+            None
+        """
+        self._key_actions_callback = callback
 
     def set_driver_drop_callback(self, callback) -> None:
         """Set the callable that connects dragged sliders as drivers.
@@ -2090,6 +2151,7 @@ class PrimaryDropTreeWidget(OutsideRemovalDragMixin, PrimaryTreeWidget):
 
         menu = QMenu(self)
         remove_action = menu.addAction("Remove Selected from Sliders Drop Box")
+        key_actions = add_primary_key_actions(menu, self._key_actions_callback)
         if hasattr(menu, "exec"):
             selected_action = menu.exec(self.viewport().mapToGlobal(pos))
         else:
@@ -2097,6 +2159,8 @@ class PrimaryDropTreeWidget(OutsideRemovalDragMixin, PrimaryTreeWidget):
 
         if selected_action == remove_action and self._remove_callback is not None:
             self._remove_callback(selected_names)
+        elif selected_action in key_actions:
+            self._key_actions_callback(key_actions[selected_action], selected_names)
 
     def dragEnterEvent(self, event):  # noqa: N802
         if self._can_accept_drop(event.mimeData()):
