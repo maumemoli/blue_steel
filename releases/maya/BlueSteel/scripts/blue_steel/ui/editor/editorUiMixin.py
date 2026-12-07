@@ -37,6 +37,7 @@ from ..common.icons import (
     ZERO_VALUE_ICON,
     AUTO_POSE_ICON,
     ADD_AT_POSE_ICON,
+    ANIM_ROM_ICON,
     LOCK_OFF_ICON,
     HEAT_MAP_ICON,
     CONTROLLER_LAYOUT_ICON,
@@ -1375,6 +1376,13 @@ class EditorUiMixin(MainWindowMixin):
         preview_shapes_frame_layout.addWidget(self.unmute_all_shapes_button)
         self.unlock_all_shapes_button = self._create_tool_button("Unlock All Shapes", LOCK_OFF_ICON)
         preview_shapes_frame_layout.addWidget(self.unlock_all_shapes_button)
+        tooltip = ("Key a range of motion: a neutral pose plus one pose per selected shape"
+                   " of the current system.<br>Choose the shapes, the start frame, the frame"
+                   " spacing and the pose hold in the dialog.")
+        self.create_shapes_rom_button = self._create_tool_button("Create Shapes ROM",
+                                                                 ANIM_ROM_ICON,
+                                                                 tooltip)
+        preview_shapes_frame_layout.addWidget(self.create_shapes_rom_button)
         self.toggle_hud_button = self._create_tool_button("Toggle HUD", HUD_ICON)
         preview_shapes_frame_layout.addWidget(self.toggle_hud_button)
         tooltip = ("Set the HUD area and font size independently."
@@ -1538,6 +1546,7 @@ class EditorUiMixin(MainWindowMixin):
         self.delete_shapes_button.clicked.connect(self.remove_shapes_from_focused_view)
         self.unmute_all_shapes_button.clicked.connect(self.unmute_all_shapes)
         self.unlock_all_shapes_button.clicked.connect(self.unlock_all_shapes)
+        self.create_shapes_rom_button.clicked.connect(self._on_create_shapes_rom_requested)
         self.compare_shapes_button.clicked.connect(self.compare_shapes_debug)
         self.mmtools_button.clicked.connect(self.launch_mmtools)
         self.copy_vtx_positions_button.clicked.connect(meshTools.copy_selected_mesh_vertex_position)
@@ -1960,8 +1969,6 @@ class EditorUiMixin(MainWindowMixin):
             self.fix_invisible_blendshapes_action.setEnabled(activate)
         if self.create_editor_from_proxy_mesh_action is not None:
             self.create_editor_from_proxy_mesh_action.setEnabled(activate)
-        if self.create_shapes_rom_action is not None:
-            self.create_shapes_rom_action.setEnabled(activate)
         if self.update_base_mesh_action is not None:
             self.update_base_mesh_action.setEnabled(activate)
         if self.convert_simplex_action is not None:

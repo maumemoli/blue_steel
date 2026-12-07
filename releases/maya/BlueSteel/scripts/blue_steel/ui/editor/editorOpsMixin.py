@@ -920,14 +920,6 @@ class EditorOpsMixin(MainWindowMixin):
         self.create_editor_from_proxy_mesh_action.setEnabled(self.current_editor is not None)
         utilities_menu.addAction(self.create_editor_from_proxy_mesh_action)
 
-        self.create_shapes_rom_action = QAction("Create Shapes ROM", self)
-        self.create_shapes_rom_action.setToolTip(
-            "Key a range of motion: a neutral pose plus one pose per selected shape of the current system."
-        )
-        self.create_shapes_rom_action.triggered.connect(self._on_create_shapes_rom_requested)
-        self.create_shapes_rom_action.setEnabled(self.current_editor is not None)
-        utilities_menu.addAction(self.create_shapes_rom_action)
-
         conversion_cleanup_menu = menu_bar.addMenu("Converters/Clean-Up")
         simplex_menu = conversion_cleanup_menu.addMenu("Simplex Facial System")
         self.convert_simplex_action = QAction("Convert Simplex", self)
