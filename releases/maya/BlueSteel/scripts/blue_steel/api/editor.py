@@ -6563,24 +6563,36 @@ class BlueSteelEditor(object):
                 print(f"Could not group propagated work shapes under '{group_name}': {exc}")
             return ""
 
+    @undoable
     def create_shapes_rom(self,
                           shapes_list: list,
-                          start_frame: int= 1000,
-                          frame_length: int =10,
+                          start_frame: int = 0,
+                          frame_length: int = 10,
                           pose_length: int = 1) -> list:
         """
         Create a range of motion (ROM) for the given shapes.
 
+        The existing animation of the face control is broken first, then one
+        neutral pose and one pose per shape are keyed on evenly spaced frames.
+
         Parameters:
-            shapes_list (list): The list of shapes to create ROM for.
-            start_frame (int): The starting frame of the ROM.
-            frame_length (int): The length of each frame in the ROM.
-            pose_length (int, optional): The number of frames to hold each pose. Defaults to 1.
+            shapes_list (list): The list of shapes to create the ROM for.
+            start_frame (int): Frame the ROM starts on. Any integer is valid,
+                negative frames included. Defaults to 0.
+            frame_length (int): Frames between the neutral pose and the pose of
+                each shape. Minimum 1. Defaults to 10.
+            pose_length (int, optional): Frames each pose is held. Minimum 1,
+                where 1 keys the pose on a single frame. Defaults to 1.
 
         Returns:
             list: The list of frames created for the ROM.
+        Example:
+            >>> editor.create_shapes_rom(["jawOpen", "lipCornerPuller"], start_frame=0)
+            [0, 10, 20, 30]
         """
-        pose_length -= 1
+        start_frame = int(start_frame)
+        frame_length = max(1, int(frame_length))
+        pose_length = max(1, int(pose_length)) - 1
         frames_created = []
         shapes_list = ShapeList(shapes_list)
         # we need to break all the animation channels for each shape

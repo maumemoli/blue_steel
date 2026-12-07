@@ -28,6 +28,7 @@ from .importSplitDataDialog import (
     transfer_method_label,
 )
 from .mainWindowMixin import MainWindowMixin
+from .shapesRomDialog import ShapesRomDialog
 from .controllerLayoutWindow import ControllerLayoutWindow
 from .hudTransformGizmo import HudTransformGizmo
 from ...api import hudManager
@@ -919,6 +920,14 @@ class EditorOpsMixin(MainWindowMixin):
         self.create_editor_from_proxy_mesh_action.setEnabled(self.current_editor is not None)
         utilities_menu.addAction(self.create_editor_from_proxy_mesh_action)
 
+        self.create_shapes_rom_action = QAction("Create Shapes ROM", self)
+        self.create_shapes_rom_action.setToolTip(
+            "Key a range of motion: a neutral pose plus one pose per selected shape of the current system."
+        )
+        self.create_shapes_rom_action.triggered.connect(self._on_create_shapes_rom_requested)
+        self.create_shapes_rom_action.setEnabled(self.current_editor is not None)
+        utilities_menu.addAction(self.create_shapes_rom_action)
+
         conversion_cleanup_menu = menu_bar.addMenu("Converters/Clean-Up")
         simplex_menu = conversion_cleanup_menu.addMenu("Simplex Facial System")
         self.convert_simplex_action = QAction("Convert Simplex", self)
@@ -1465,6 +1474,66 @@ class EditorOpsMixin(MainWindowMixin):
         if new_editor_name:
             self.set_current_editor(new_editor_name)
             self._set_status(f"Created editor '{new_editor_name}' baked from '{proxy_mesh}'.")
+
+
+    def _on_create_shapes_rom_requested(self) -> None:
+        """Key a range of motion for a user-selected subset of shapes.
+
+        Opens the level-grouped shape checklist, then breaks the face control
+        animation and keys one neutral pose plus one pose per checked shape,
+        using the start frame, frame spacing and pose hold of the dialog.
+
+        Returns:
+            None
+        """
+        if self.current_editor is None:
+            self._set_status("No system selected.", warning=True)
+            return
+
+        shapes = self.current_editor.get_all_shapes().sort_for_display()
+        if not shapes:
+            self._set_status("No shapes available to create a ROM.", warning=True)
+            return
+
+        dialog = ShapesRomDialog(shapes, parent=self)
+        if not exec_dialog(dialog):
+            self._set_status("ROM creation cancelled.")
+            return
+
+        selected_shapes = dialog.selected_shape_names()
+        if not selected_shapes:
+            self._set_status("Check at least one shape to create the ROM.", warning=True)
+            return
+        shapes_list = [shape for shape in self.current_editor.get_all_shapes() if shape in selected_shapes]
+        start_frame = dialog.start_frame()
+        frame_length = dialog.frame_length()
+        pose_length = dialog.pose_length()
+
+        frames_created = []
+        try:
+            self._stop_active_blendshape_trackers()
+            frames_created = self.current_editor.create_shapes_rom(
+                shapes_list,
+                start_frame=start_frame,
+                frame_length=frame_length,
+                pose_length=pose_length,
+            )
+        except Exception as exc:
+            self._set_status(f"Error creating the shapes ROM: {exc}", error=True)
+            return
+        finally:
+            self._start_active_blendshape_trackers()
+
+        self._reload_shapes_from_editor()
+        frames_created = list(frames_created or [])
+        if not frames_created:
+            self._set_status("The shapes ROM keyed no frames.", warning=True)
+            return
+        self._set_status(
+            f"Created a ROM for {len(selected_shapes)} shape(s) from frame "
+            f"{frames_created[0]} to {frames_created[-1]} "
+            f"(spacing {frame_length}, hold {pose_length})."
+        )
 
 
     def _resolve_selected_poly_mesh(self) -> Optional[str]:

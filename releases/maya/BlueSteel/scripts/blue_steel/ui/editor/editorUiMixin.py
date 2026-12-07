@@ -1960,6 +1960,8 @@ class EditorUiMixin(MainWindowMixin):
             self.fix_invisible_blendshapes_action.setEnabled(activate)
         if self.create_editor_from_proxy_mesh_action is not None:
             self.create_editor_from_proxy_mesh_action.setEnabled(activate)
+        if self.create_shapes_rom_action is not None:
+            self.create_shapes_rom_action.setEnabled(activate)
         if self.update_base_mesh_action is not None:
             self.update_base_mesh_action.setEnabled(activate)
         if self.convert_simplex_action is not None:

@@ -148,6 +148,7 @@ class MainWindow(
         self.explode_container_action: Optional[QAction] = None
         self.fix_invisible_blendshapes_action: Optional[QAction] = None
         self.create_editor_from_proxy_mesh_action: Optional[QAction] = None
+        self.create_shapes_rom_action: Optional[QAction] = None
         self.update_base_mesh_action: Optional[QAction] = None
         self.convert_simplex_action: Optional[QAction] = None
         self.connect_simplex_controllers_action: Optional[QAction] = None
