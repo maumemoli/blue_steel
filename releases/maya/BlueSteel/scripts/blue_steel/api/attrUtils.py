@@ -1,7 +1,7 @@
 """
 Set of functions to manage attributes in Maya.
 """
-
+import maya.api.OpenMaya as om
 from maya import cmds
 import json
 # tags are simple string attributes added to nodes to store metadata.
@@ -289,3 +289,22 @@ def get_nodes_by_tag(tag: str, type=None):
         if cmds.attributeQuery(tag, node=node, exists=True):
             tagged_nodes.append(node)
     return tagged_nodes
+
+def is_attr_editable(attr_name: str) -> bool:
+    """
+    Check if an attribute is editable.
+
+    Parameters:
+        attr_name (str): The full name of the attribute (e.g., "pCube1.translateX").
+
+    Returns:
+        bool: True if the attribute is editable, False otherwise.
+    """
+    sel = om.MSelectionList()
+    sel.add(attr_name)
+    plug = sel.getPlug(0)
+
+    is_editable = (
+        plug.isFreeToChange() == om.MPlug.kFreeToChange
+    )
+    return is_editable

@@ -1383,7 +1383,7 @@ class ControllerLayoutWindow(QWidget):
         editor = self._current_editor()
         if editor is None:
             return []
-        return list(editor.face_ctrl_keyable_attributes())
+        return list(editor.get_face_ctrl_keyable_attributes())
 
     def _populate_combo_with_attrs(self, combo: QComboBox, attrs: Sequence[str]) -> None:
         current = combo.currentText()

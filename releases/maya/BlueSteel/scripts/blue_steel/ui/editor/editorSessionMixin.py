@@ -907,7 +907,9 @@ class EditorSessionMixin(MainWindowMixin):
             return
         try:
             if action == "add_key":
-                editor.key_shapes(channels)
+                editor.key_shapes(shape_names=channels,
+                                  input_tangent_space=env.ENVIRONMENT.DEFAULT_INPUT_TANGENT_SPACE,
+                                  output_tangent_space=env.ENVIRONMENT.DEFAULT_OUTPUT_TANGENT_SPACE)
                 current_frame = int(cmds.currentTime(query=True))
                 message = f"Keyed {len(channels)} primary channel(s) at frame {current_frame}."
             elif action == "remove_key":

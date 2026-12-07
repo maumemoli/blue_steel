@@ -55,6 +55,8 @@ class Environment:
     ICONS_PATH: str = field(default_factory=_get_icons_path)
     MAYA_VERSION: int = __maya_version__
     PYTHON_VERSION: int = __python_version__
+    DEFAULT_INPUT_TANGENT_SPACE: str = "linear"
+    DEFAULT_OUTPUT_TANGENT_SPACE: str = "linear"
 
     # ATTR
     MAIN_BLENDSHAPE_STRING_IDENTIFIER: str = "mainBlendShape"

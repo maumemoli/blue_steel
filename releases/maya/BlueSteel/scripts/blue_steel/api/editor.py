@@ -822,7 +822,24 @@ class BlueSteelEditor(object):
             #self.set_primary_shape_value(shape, 0.0)
             cmds.setAttr(f"{self.face_ctrl}.{shape}", 0.0)
 
-    def face_ctrl_keyable_attributes(self):
+    def get_non_editable_face_ctrl_attributes(self):
+        """
+        Get the non-editable attributes of the editor's face control.
+
+        Returns:
+            list[str]: Names of the non-editable attributes.
+        """
+        face_ctrl = self.face_ctrl
+        if not face_ctrl or not cmds.objExists(face_ctrl):
+            return []
+        keyable_attributes = self.get_face_ctrl_keyable_attributes()
+        non_editable = []
+        for attr in keyable_attributes:
+            if not attrUtils.is_attr_editable(f"{face_ctrl}.{attr}"):
+                non_editable.append(attr)
+        return non_editable
+
+    def get_face_ctrl_keyable_attributes(self):
         """
         Get the keyable attributes of the editor's face control.
 
@@ -834,14 +851,16 @@ class BlueSteelEditor(object):
         Returns:
             list[str]: Sorted attribute names that can be keyed on the control.
         Example:
-            >>> editor.face_ctrl_keyable_attributes()
+            >>> editor.get_face_ctrl_keyable_attributes()
             ['jawOpen', 'lipCornerL']
         """
         face_ctrl = self.face_ctrl
+        
         if not face_ctrl or not cmds.objExists(face_ctrl):
             return []
         attributes = cmds.listAttr(face_ctrl, keyable=True, scalar=True) or []
-        return sorted({str(attribute) for attribute in attributes})
+        primary_shapes = self.network.get_primary_shapes()
+        return sorted(attribute for attribute in attributes if attribute in primary_shapes)
 
     def face_ctrl_key_times(self):
         """
@@ -868,15 +887,16 @@ class BlueSteelEditor(object):
         return sorted({round(float(key_time), 6) for key_time in key_times})
 
     @undoable
-    def key_face_ctrl(self):
+    def key_face_ctrl(self, time=None):
         """
         Set a keyframe on every keyable attribute of the face control.
 
-        All the channels are keyed at the current time in a single
+        All the channels are keyed at the current time or the given time in a single
         ``setKeyframe`` call, so the whole operation is one undo step. Nothing
         is keyed when the editor has no face control in the scene or when the
         control exposes no keyable attributes.
-
+        Parameters:
+            time (int, optional): The time at which to set the keyframe. Defaults to the current time.
         Returns:
             list[str]: The attribute names that were keyed.
         Example:
@@ -886,11 +906,14 @@ class BlueSteelEditor(object):
         face_ctrl = self.face_ctrl
         if not face_ctrl or not cmds.objExists(face_ctrl):
             return []
-        attributes = self.face_ctrl_keyable_attributes()
-        if not attributes:
+        shape_names = self.get_face_ctrl_keyable_attributes()
+        if not shape_names:
             return []
-        cmds.setKeyframe(face_ctrl, attribute=attributes)
-        return attributes
+        self.key_shapes(shape_names,
+                        time=time,
+                        input_tangent_space="linear",
+                        output_tangent_space="linear")
+        return shape_names
 
     def face_ctrl_channels(self, shape_names):
         """
@@ -915,7 +938,7 @@ class BlueSteelEditor(object):
         return list(dict.fromkeys(channels))
 
     @undoable
-    def key_shapes(self, shape_names):
+    def key_shapes(self, shape_names, time=None, input_tangent_space=None, output_tangent_space=None):
         """
         Set a keyframe on the given primary channels of the face control.
 
@@ -924,6 +947,9 @@ class BlueSteelEditor(object):
 
         Parameters:
             shape_names (Iterable[str]): Shape/primary names to key.
+            time (int, optional): The time at which to set the keyframe. Defaults to the current time.
+            input_tangent_space (str): The input tangent space mode for the keyframe, passed to ``setKeyframe``.
+            output_tangent_space (str): The output tangent space mode for the keyframe, passed to ``setKeyframe``.
 
         Returns:
             list[str]: The channels that were keyed.
@@ -934,7 +960,17 @@ class BlueSteelEditor(object):
         channels = self.face_ctrl_channels(shape_names)
         if not channels:
             return []
-        cmds.setKeyframe(self.face_ctrl, attribute=channels)
+        if input_tangent_space is None:
+            input_tangent_space = cmds.keyTangent(query=True,g=True, itt=True)
+        if output_tangent_space is None:
+            output_tangent_space = cmds.keyTangent(query=True,g=True, ott=True)
+        if time is None:
+            time = cmds.currentTime(query=True)
+        cmds.setKeyframe(self.face_ctrl,
+                         attribute=channels,
+                         time=time,
+                         itt=input_tangent_space,
+                         ott=output_tangent_space)
         return channels
 
     @undoable
@@ -6527,3 +6563,46 @@ class BlueSteelEditor(object):
                 print(f"Could not group propagated work shapes under '{group_name}': {exc}")
             return ""
 
+    def create_shapes_rom(self,
+                          shapes_list: list,
+                          start_frame: int= 1000,
+                          frame_length: int =10,
+                          pose_length: int = 1) -> list:
+        """
+        Create a range of motion (ROM) for the given shapes.
+
+        Parameters:
+            shapes_list (list): The list of shapes to create ROM for.
+            start_frame (int): The starting frame of the ROM.
+            frame_length (int): The length of each frame in the ROM.
+            pose_length (int, optional): The number of frames to hold each pose. Defaults to 1.
+
+        Returns:
+            list: The list of frames created for the ROM.
+        """
+        pose_length -= 1
+        frames_created = []
+        shapes_list = ShapeList(shapes_list)
+        # we need to break all the animation channels for each shape
+        keyable_channels = self.get_face_ctrl_keyable_attributes()
+        self.break_shape_connections(keyable_channels)
+        # got the start frame for the ROM
+        cmds.currentTime(start_frame, edit=True)
+        current_frame = start_frame
+        for shape in shapes_list.sort_for_display():
+            self.zero_out()
+            self.key_face_ctrl( current_frame)
+            frames_created.append(current_frame)
+            current_frame += frame_length
+            self.set_shape_pose(shape)
+            self.key_face_ctrl(current_frame)
+            frames_created.append(current_frame)
+            if pose_length > 0:
+                current_frame += pose_length
+                self.key_face_ctrl(current_frame)
+                frames_created.append(current_frame)
+            current_frame += frame_length
+        # setting the timeline range with the start and the last created frame
+        if frames_created:
+            cmds.playbackOptions(min=frames_created[0], max=frames_created[-1])
+        return frames_created
