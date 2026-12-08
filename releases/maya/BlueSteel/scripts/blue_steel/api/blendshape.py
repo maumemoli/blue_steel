@@ -1441,9 +1441,15 @@ class Blendshape(object):
                         tc=False,
                         ts=False)
         # making sure the weight_name is the same as the weight name
-        current_weight_name = self.get_weight_by_id(target_id)
-        if weight_name != current_weight_name:
+        current_weight = self.get_weight_by_id(target_id)
+        current_weight_name = current_weight.name if current_weight is not None else None
+        if current_weight_name is not None and weight_name != current_weight_name:
+            try:
                 self.rename_weight(current_weight_name, weight_name)
+            except Exception as e:
+                # the target is unusable under the requested name, so we remove it again
+                self.remove_target(current_weight)
+                raise ValueError(f"Failed to rename weight '{current_weight_name}' to '{weight_name}': {e}")
 
         if disconnect_target:
             target_geom_plug = self.get_target_input_geom_plug(target_id).name()

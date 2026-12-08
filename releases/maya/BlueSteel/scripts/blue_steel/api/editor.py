@@ -422,35 +422,16 @@ class BlueSteelEditor(object):
         """Reorder the face control attributes in the channel box based on a given attribute list.
         if the attribute list is not provided, the method should use a default alphabetical ordering.
         """
-        input_connections = {}
-        out_put_connections = {}
-        primaries = self.get_primary_shapes()
         attributes = cmds.listAttr(self.face_ctrl, ud=True) or []
         if attributes_list is None:
             attributes_list = sorted(attributes)
         # we need to store the input and output connections for each attribute before reordering them
         for attr in attributes:
             self.container.unbind_attribute(f"{self.face_ctrl}.{attr}")
-            input_connections[attr] = cmds.listConnections(f"{self.face_ctrl}.{attr}",
-                                                           source=True,
-                                                           destination=False,
-                                                           p=True) or []
-            out_put_connections[attr] = cmds.listConnections(f"{self.face_ctrl}.{attr}",
-                                                             source=False,
-                                                             destination=True,
-                                                             p=True) or []
-
-            attrUtils.remove_attribute(self.face_ctrl, attr)
-            
-        # now we can recreate the attributes and sort them based on the provided attributes list
         for attr in attributes_list:
-            ctrl_attr = attrUtils.add_float_attr(self.face_ctrl, attr)
+            if attr not in attributes:
+                continue
             self.container.bind_attribute(f"{self.face_ctrl}.{attr}")
-        for attr in attributes_list:
-            for input_conn in input_connections.get(attr, []):
-                cmds.connectAttr(input_conn, f"{self.face_ctrl}.{attr}")
-            for output_conn in out_put_connections.get(attr, []):
-                cmds.connectAttr(f"{self.face_ctrl}.{attr}", output_conn)
         self.face_ctrl_needs_reordering = False
 
 
@@ -3451,13 +3432,12 @@ class BlueSteelEditor(object):
         
         # check if the shape already exists in the blendshape
         if shape not in self.blendshape.get_weights(): # this is a new primary shape
-            ctrl_attr =  None
+            try:
+                w = self.blendshape.add_target(weight_name=shape)   
+            except Exception as e:
+                raise ValueError(f"Failed to add primary shape '{shape}': {e}")
             # we need to add the primary weight to the control group
-            if cmds.objExists(self.face_ctrl):
-                ctrl_attr = attrUtils.add_float_attr(self.face_ctrl, shape)
-            if ctrl_attr is None:
-                raise ValueError(f"Could not add control attribute for primary shape '{shape}' to face cibtrik group.")
-            w = self.blendshape.add_target(weight_name=shape)   
+            ctrl_attr = attrUtils.add_float_attr(self.face_ctrl, shape)
             # we need to connect the the blendshape weight to the face control attribute
             cmds.connectAttr(ctrl_attr,f"{self.blendshape.name}.{shape}", force=True)
             self.container.bind_attribute(ctrl_attr)
@@ -4975,8 +4955,13 @@ class BlueSteelEditor(object):
         if weight_name in existing_weights:
             raise Warning(f"Weight {weight_name} already exists in the split_blendshape")
         # we need to add the weight to the split map
+        weight = self.split_blendshape.add_target(weight_name)
+        if weight is None:
+            raise ValueError(f"Failed to add weight '{weight_name}'")
         weight_name_dir = self.split_blendshape.add_target_dir(name=area, parent_index=parent_index)
-        weight = self.split_blendshape.add_target(weight_name, parent_directory=weight_name_dir)
+        self.split_blendshape.set_weight_parent_directory(weight, weight_name_dir)
+        
+        
         return weight
     @undoable
     def rename_split_group(self, old_name: str, new_name: str):
