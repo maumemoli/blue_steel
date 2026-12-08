@@ -40,6 +40,7 @@ from ..common.icons import (
     ANIM_ROM_ICON,
     LOCK_OFF_ICON,
     HEAT_MAP_ICON,
+    HEAD_MESH_ICON,
     CONTROLLER_LAYOUT_ICON,
     COMPARE_MESH_ICON,
     HUD_ICON,
@@ -576,6 +577,13 @@ class EditorUiMixin(MainWindowMixin):
         controls_layout.addWidget(self.create_system_button)
         controls_layout.addWidget(QLabel("System:"))
         controls_layout.addWidget(self.editor_combo)
+        self.select_base_mesh_button = QPushButton()
+        self.select_base_mesh_button.setIcon(HEAD_MESH_ICON)
+        self.select_base_mesh_button.setIconSize(QSize(16, 16))
+        self._prepare_toolbar_button(self.select_base_mesh_button)
+        self.select_base_mesh_button.setFixedWidth(28)
+        self.select_base_mesh_button.setToolTip("select: -")
+        controls_layout.addWidget(self.select_base_mesh_button)
         controls_layout.addStretch()
         self.heat_map_switch = QPushButton("Display Heat Map")
         self.heat_map_switch.setIcon(HEAT_MAP_ICON)
@@ -1467,6 +1475,7 @@ class EditorUiMixin(MainWindowMixin):
     def _connect_ui_signals(self) -> None:
         self.refresh_button.clicked.connect(self.refresh_ui)
         self.create_system_button.clicked.connect(self._create_new_editor)
+        self.select_base_mesh_button.clicked.connect(self.select_base_mesh)
         self.dock_toggle_button.clicked.connect(self._toggle_docking)
         self.collapse_toggle_button.clicked.connect(self._toggle_collapsed)
         self.dock_close_button.clicked.connect(self.close)
@@ -1956,8 +1965,35 @@ class EditorUiMixin(MainWindowMixin):
                 section.layout.setContentsMargins(2, 2, 2, 2)
 
 
+    def _update_select_base_mesh_tooltip(self) -> None:
+        """Refresh the base mesh button tooltip with the active system's mesh name.
+
+        Shows only the mesh name, stripped of its full DAG path.
+
+        Returns:
+            None
+
+        Example:
+            >>> win._update_select_base_mesh_tooltip()
+        """
+        button = getattr(self, "select_base_mesh_button", None)
+        if button is None:
+            return
+        base_mesh = None
+        try:
+            base_mesh = self.current_editor.base_mesh if self.current_editor else None
+        except Exception:
+            base_mesh = None
+        short_name = base_mesh.split("|")[-1] if base_mesh else "-"
+        button.setToolTip(f"select: {short_name}")
+
+
     def _update_tools_button_panel(self) -> None:
         activate = self.current_editor is not None
+        base_mesh_button = getattr(self, "select_base_mesh_button", None)
+        if base_mesh_button is not None:
+            base_mesh_button.setEnabled(activate)
+        self._update_select_base_mesh_tooltip()
         for button in self.tool_buttons:
             button.setEnabled(activate)
         self._update_transform_hud_button()

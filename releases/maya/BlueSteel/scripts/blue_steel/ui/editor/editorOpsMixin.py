@@ -517,6 +517,26 @@ class EditorOpsMixin(MainWindowMixin):
         self._set_status(f"Selected controller '{self.current_editor.face_ctrl}'.")
 
 
+    def select_base_mesh(self) -> None:
+        """Select the active editor's base mesh in the scene.
+
+        Returns:
+            None
+
+        Example:
+            >>> win.select_base_mesh()
+        """
+        if self.current_editor is None:
+            self._set_status("No system selected.", warning=True)
+            return
+        try:
+            self.current_editor.select_base_mesh()
+        except Exception as exc:
+            self._set_status(f"Failed selecting the base mesh: {exc}", error=True)
+            return
+        self._set_status(f"Selected base mesh '{self.current_editor.base_mesh}'.")
+
+
     def zero_all(self) -> None:
         """Zero out all shape values in the active editor.
 

@@ -798,6 +798,15 @@ class BlueSteelEditor(object):
             print(f"Finished building network in {time.time() - start:.2f} seconds.")
         self.network_rebuild_count += 1
 
+    def select_base_mesh(self):
+        """
+        Select the head mesh in the scene.
+        """
+        head_mesh = self.base_mesh
+        if head_mesh and cmds.objExists(head_mesh):
+            cmds.select(head_mesh, replace=True)
+
+
     def sync_network(self):
         """
        Sync up the network with self.blendshape
@@ -2023,7 +2032,6 @@ class BlueSteelEditor(object):
             self.add_primary_shape(mesh=mesh,
                                    shape=shape,
                                    invert_shape=invert_shape)
-            self.face_ctrl_needs_reordering = True
         elif shape.type == "InbetweenShape":
             # setting the pose of the rig to the inbetween shape
             self.add_inbetween_shape(mesh=mesh,
@@ -3449,10 +3457,11 @@ class BlueSteelEditor(object):
                 ctrl_attr = attrUtils.add_float_attr(self.face_ctrl, shape)
             if ctrl_attr is None:
                 raise ValueError(f"Could not add control attribute for primary shape '{shape}' to face cibtrik group.")
-            w = self.blendshape.add_target(weight_name=shape)
+            w = self.blendshape.add_target(weight_name=shape)   
             # we need to connect the the blendshape weight to the face control attribute
             cmds.connectAttr(ctrl_attr,f"{self.blendshape.name}.{shape}", force=True)
             self.container.bind_attribute(ctrl_attr)
+            self.face_ctrl_needs_reordering = True
             if VERBOSE:
                 print(f"Adding new {shape.type} shape {shape}")
             return_value = "ADDED"
