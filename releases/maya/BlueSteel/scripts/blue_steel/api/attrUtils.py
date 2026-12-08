@@ -236,15 +236,46 @@ def add_float_attr(node: str,
     if cmds.attributeQuery(attr_name,node = node, exists=True):
         return None
     full_attr_name = f"{node}.{attr_name}"
-    cmds.addAttr(node, longName=attr_name, attributeType="float", defaultValue=default_value)
+    cmds.addAttr(node,
+                 longName=attr_name,
+                 attributeType="float",
+                 defaultValue=default_value,
+                 keyable=keyable)
     if min_value is not None:
         cmds.addAttr(full_attr_name, edit=True, minValue=min_value)
     if max_value is not None:
         cmds.addAttr(full_attr_name, edit=True, maxValue=max_value)
-    if keyable:
-        cmds.setAttr(full_attr_name, keyable=True)
 
     return full_attr_name
+
+def fix_attribute_keyability(node: str)->list:
+    """
+    Fix the keyability of dynamic attributes on a node.
+    Parameters:
+        node (str): The name of the node.
+    Returns:
+        list: A list of attribute names that were fixed.
+    """
+    selection = om.MSelectionList()
+    selection.add(node)
+
+    fn_node = om.MFnDependencyNode(selection.getDependNode(0))
+
+    fixed = []
+
+    for attr in cmds.listAttr(node, userDefined=True) or []:
+
+        plug = fn_node.findPlug(attr, False)
+        fn_attr = om.MFnAttribute(plug.attribute())
+
+        if not fn_attr.dynamic or fn_attr.extension:
+            continue
+
+        if plug.isKeyable and not fn_attr.keyable:
+            fn_attr.keyable = True
+            fixed.append(attr)
+
+    return fixed
 
 def create_attribute_grp(name:str, lock_transforms: bool = True):
     """

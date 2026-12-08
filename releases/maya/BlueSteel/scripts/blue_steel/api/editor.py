@@ -270,6 +270,8 @@ class BlueSteelEditor(object):
         self.switch_visibility_to_split_map_edit_mesh(False)
         self._get_skin_cluster()
         self._ensure_split_shape_name_item_in_groups()
+        # fix the face control keyability
+        attrUtils.fix_attribute_keyability(self.face_ctrl)
 
     #-----------------------------
     # SkinCluster Setup
