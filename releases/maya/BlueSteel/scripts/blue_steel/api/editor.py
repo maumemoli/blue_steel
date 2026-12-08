@@ -1852,6 +1852,8 @@ class BlueSteelEditor(object):
             except Exception as e:
                 print(f"Failed to set attribute {self.face_ctrl}.{primary} to {value}: {e}")
 
+    @pause_shape_editor
+    @disable_viewport_update
     @undoable
     def remove_shapes(self, shape_names: list):
         """
@@ -1889,17 +1891,10 @@ class BlueSteelEditor(object):
             self.network.remove_shape(shape)
             if shape.type == "PrimaryShape":
                 # we need to remove the binding to the primary shape
-                if cmds.objExists(self.face_ctrl):
-                    ctrl_attr = f"{self.face_ctrl}.{shape}"
-                    self.container.unbind_attribute(ctrl_attr)
-                    attrUtils.remove_attribute(self.face_ctrl, shape)
-                    
-                else:
-                    raise ValueError(f"Cannot remove primary shape '{shape}' because control group is missing.")
-                if cmds.objExists(self.split_attr_grp):
-                    attrUtils.remove_attribute(self.split_attr_grp, shape)
-                else:
-                    raise ValueError(f"Cannot remove primary shape '{shape}' because split attribute group is missing.")
+                ctrl_attr = f"{self.face_ctrl}.{shape}"
+                self.container.unbind_attribute(ctrl_attr)
+                attrUtils.remove_attribute(self.face_ctrl, shape)
+                attrUtils.remove_attribute(self.split_attr_grp, shape)
                 removed_primaries.append(str(shape))
             else:
                 # we need to remove the input connections to the remapValue or combinationShape nodes
@@ -3434,12 +3429,15 @@ class BlueSteelEditor(object):
         
         # check if the shape already exists in the blendshape
         if shape not in self.blendshape.get_weights(): # this is a new primary shape
+            # we need to add the primary weight to the control group
+            ctrl_attr = attrUtils.add_float_attr(self.face_ctrl, shape)
+            if ctrl_attr is None:
+                raise ValueError(f"Failed to add control attribute for shape '{shape}'.")
             try:
                 w = self.blendshape.add_target(weight_name=shape)   
             except Exception as e:
+                attrUtils.remove_attribute(self.face_ctrl, shape)
                 raise ValueError(f"Failed to add primary shape '{shape}': {e}")
-            # we need to add the primary weight to the control group
-            ctrl_attr = attrUtils.add_float_attr(self.face_ctrl, shape)
             # we need to connect the the blendshape weight to the face control attribute
             cmds.connectAttr(ctrl_attr,f"{self.blendshape.name}.{shape}", force=True)
             self.container.bind_attribute(ctrl_attr)

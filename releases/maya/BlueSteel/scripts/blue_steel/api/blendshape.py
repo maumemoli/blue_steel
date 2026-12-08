@@ -438,7 +438,7 @@ class Blendshape(object):
             >>> blendshape = Blendshape("myBlendshape")
             >>> muted_targets = blendshape.get_muted_targets()
             >>> for target in muted_targets:
-            ...     print(f"Muted Target Name: {target.name}, Target ID: {target.id}")
+            ...     print(f"Muted Target Name: {target}, Target ID: {target.id}")
             Muted Target Name: Smile, Target ID: 0
             Muted Target Name: Frown, Target ID: 2
         """
@@ -1026,7 +1026,7 @@ class Blendshape(object):
             >>> target_dir = blendshape.get_target_dir_by_index(2)
             >>> child_weights = blendshape.get_target_dir_child_weights(target_dir)
             >>> for weight in child_weights:
-            ...     print(f"Child Weight Name: {weight.name}, Weight ID: {weight.id}")
+            ...     print(f"Child Weight Name: {weight}, Weight ID: {weight.id}")
             Child Weight Name: Smile, Weight ID: 0
             Child Weight Name: Frown, Weight ID: 1
         """
@@ -1131,7 +1131,7 @@ class Blendshape(object):
             >>> blendshape = Blendshape("myBlendshape")
             >>> weights = blendshape.get_weights()
             >>> for weight in weights:
-            ...     print(f"Weight Name: {weight.name}, Weight ID: {weight.id}")
+            ...     print(f"Weight Name: {weight}, Weight ID: {weight.id}")
             Weight Name: Smile, Weight ID: 0
             Weight Name: Frown, Weight ID: 1
             Weight Name: Blink, Weight ID: 2
@@ -1442,15 +1442,12 @@ class Blendshape(object):
                         ts=False)
         # making sure the weight_name is the same as the weight name
         current_weight = self.get_weight_by_id(target_id)
-        current_weight_name = current_weight.name if current_weight is not None else None
-        if current_weight_name is not None and weight_name != current_weight_name:
-            try:
-                self.rename_weight(current_weight_name, weight_name)
-            except Exception as e:
-                # the target is unusable under the requested name, so we remove it again
-                self.remove_target(current_weight)
-                raise ValueError(f"Failed to rename weight '{current_weight_name}' to '{weight_name}': {e}")
-
+        try:
+            self.rename_weight(current_weight, weight_name)
+        except Exception as e:
+            # the target is unusable under the requested name, so we remove it again
+            self.remove_target(current_weight)
+            raise ValueError(f"Failed to rename weight '{current_weight}' to '{weight_name}': {e}")
         if disconnect_target:
             target_geom_plug = self.get_target_input_geom_plug(target_id).name()
             if cmds.isConnected(f"{target_object}.worldMesh[0]", target_geom_plug):
