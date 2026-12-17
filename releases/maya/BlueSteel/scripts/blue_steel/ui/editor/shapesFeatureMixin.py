@@ -1441,6 +1441,10 @@ class ShapesFeatureMixin(MainWindowMixin):
                         stack.append(item.child(j))
         finally:
             self._syncing_primaries_tree = False
+        # The rebuild recreates every item as visible, so re-apply the active
+        # search filter to keep the primaries list filtered (e.g. after an
+        # extract or delete triggers a full reload).
+        self._apply_primaries_tree_filter(self.primaries_search.terms())
 
 
     def _primary_sorting_store(self) -> TreeViewOrderingManager:
