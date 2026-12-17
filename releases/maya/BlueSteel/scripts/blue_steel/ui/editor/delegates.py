@@ -829,11 +829,31 @@ class WorkShapeItemDelegate(SliderItemDelegate):
 
     Only the parent band contains slider controls. Driver labels are painted
     children, not editable model rows; the view handles disclosure/pose clicks.
+
+    Each work-shape leaf also shows a right-aligned multiply-factor float field
+    immediately left of the trailing edit / apply-selected icon buttons. The
+    field can be scrubbed horizontally or double-clicked to type a value; both
+    paths emit :attr:`workShapeMultiplyFactorChanged` so the window can route
+    the value to ``BlueSteelEditor.set_work_shape_multiply_factor``.
     """
+
+    workShapeMultiplyFactorChanged = Signal(str, float)
 
     DRIVER_HEIGHT = 20
     DISCLOSURE_WIDTH = 20
     DRIVER_INDENT = 8
+    MULTIPLY_FIELD_WIDTH = 46
+    MULTIPLY_FIELD_HEIGHT = 18
+    MULTIPLY_FIELD_GAP = 4
+    MULTIPLY_DRAG_UNITS_PER_PIXEL = 0.01
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._factor_drag_active = False
+        self._factor_drag_index = QPersistentModelIndex()
+        self._factor_drag_start_x = 0
+        self._factor_drag_start_factor = 1.0
+        self._pending_edit_field = None
 
     def parent_rect(self, option, index) -> QRect:
         rect = QRect(option.rect)
@@ -854,10 +874,55 @@ class WorkShapeItemDelegate(SliderItemDelegate):
         return size
 
     def _area_rects(self, option, index):
-        value_rect, text_rect = super()._area_rects(self._parent_option(option, index), index)
+        parent_option = self._parent_option(option, index)
+        value_rect, text_rect = super()._area_rects(parent_option, index)
         if index.data(WorkShapeRoles.DriverNamesRole):
             text_rect.adjust(self.DISCLOSURE_WIDTH, 0, 0, 0)
+        field_rect = self.multiply_factor_rect(parent_option, index)
+        if not field_rect.isNull():
+            # Keep the name text clear of the multiply-factor field, which sits
+            # between the name/value area and the trailing icon buttons.
+            text_rect.adjust(0, 0, -(field_rect.width() + self.MULTIPLY_FIELD_GAP), 0)
         return value_rect, text_rect
+
+    def _multiply_factor_value(self, index) -> float:
+        """Return the row's multiply factor, clamped to non-negative."""
+        raw = index.model().data(index, WorkShapeRoles.MultiplyFactorRole)
+        if raw is None:
+            return 1.0
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def multiply_factor_rect(self, option, index) -> QRect:
+        """Return the multiply-factor field rectangle for a work-shape leaf.
+
+        The field is right-aligned immediately left of the trailing icon
+        buttons (the apply-selected / commit icon and the edit-mode icon) and
+        centred in the parent band, so driver rows never contain one.
+
+        Parameters:
+            option: Geometry option carrying at least ``rect``.
+            index (QModelIndex): The row index.
+
+        Returns:
+            QRect: The field rectangle, or a null rect for non-leaf rows.
+        """
+        if bool(index.data(ShapeItemsModel.IsHeaderRole)):
+            return QRect()
+        shape_type = str(index.model().data(index, ShapeItemsModel.TypeRole) or "")
+        if shape_type != "WorkShape":
+            return QRect()
+        parent_option = self._parent_option(option, index)
+        trailing_slots = max(1, self._trailing_icon_slots(index))
+        leftmost_icon = self._right_aligned_icon_rect(parent_option, index, trailing_slots - 1)
+        right_edge = leftmost_icon.left() - self.MULTIPLY_FIELD_GAP - 1
+        width = max(0, min(self.MULTIPLY_FIELD_WIDTH, right_edge - parent_option.rect.left() + 1))
+        if width <= 0:
+            return QRect()
+        top = parent_option.rect.top() + (parent_option.rect.height() - self.MULTIPLY_FIELD_HEIGHT) // 2
+        return QRect(right_edge - width + 1, top, width, self.MULTIPLY_FIELD_HEIGHT)
 
     def _connected_mesh_icon_rect(self, option, index) -> QRect:
         return super()._connected_mesh_icon_rect(self._parent_option(option, index), index)
@@ -901,6 +966,173 @@ class WorkShapeItemDelegate(SliderItemDelegate):
             return str(drivers[child])
         return None
 
+    def _paint_multiply_factor_field(self, painter: QPainter, option, index) -> None:
+        """Paint the right-aligned multiply-factor field for a work-shape leaf."""
+        field_rect = self.multiply_factor_rect(option, index)
+        if field_rect.isNull():
+            return
+        factor = self._multiply_factor_value(index)
+        painter.save()
+        painter.fillRect(field_rect, option.palette.base().color())
+        painter.setPen(option.palette.mid().color())
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(field_rect.adjusted(0, 0, -1, -1))
+        painter.setPen(option.palette.text().color())
+        painter.drawText(
+            field_rect.adjusted(3, 0, -3, 0),
+            Qt.AlignVCenter | Qt.AlignRight,
+            f"{factor:.3f}",
+        )
+        painter.restore()
+
+    # ------------------------------------------------------------------
+    # Multiply-factor scrub drag
+    # ------------------------------------------------------------------
+    def _start_factor_drag(self, index, event_pos) -> None:
+        self._factor_drag_active = True
+        self._factor_drag_index = QPersistentModelIndex(index)
+        self._factor_drag_start_x = event_pos.x()
+        self._factor_drag_start_factor = self._multiply_factor_value(index)
+        self._install_drag_event_filter()
+        QApplication.setOverrideCursor(Qt.ArrowCursor)
+        self._drag_cursor_overridden = True
+        self._open_drag_undo_chunk()
+
+    def _end_factor_drag(self) -> None:
+        self._factor_drag_active = False
+        self._factor_drag_index = QPersistentModelIndex()
+        self._factor_drag_start_x = 0
+        self._factor_drag_start_factor = 1.0
+        self._remove_drag_event_filter()
+        if self._drag_cursor_overridden:
+            QApplication.restoreOverrideCursor()
+            self._drag_cursor_overridden = False
+        self._close_drag_undo_chunk()
+
+    def _apply_factor_drag(self, x_pos: int) -> None:
+        index = self._factor_drag_index
+        if not index.isValid():
+            return
+        delta_px = x_pos - self._factor_drag_start_x
+        factor = max(
+            0.0,
+            self._factor_drag_start_factor
+            + float(delta_px) * self.MULTIPLY_DRAG_UNITS_PER_PIXEL,
+        )
+        self._commit_factor_value(index, factor)
+
+    def _commit_factor_value(self, index, factor: float) -> None:
+        """Store a new multiply factor locally and notify the window."""
+        if not index.isValid():
+            return
+        factor = max(0.0, float(factor))
+        if abs(self._multiply_factor_value(index) - factor) <= 1e-9:
+            return
+        model = index.model()
+        if model is not None:
+            model.setData(index, factor, WorkShapeRoles.MultiplyFactorRole)
+        name = str(index.data(ShapeItemsModel.NameRole) or "")
+        if name:
+            self.workShapeMultiplyFactorChanged.emit(name, factor)
+
+    def external_drag_start(self, model, index, event_pos, item_rect: QRect) -> bool:
+        """Start a factor scrub when pressing the multiply field, else the slider drag."""
+        parent_view = self.parent()
+        font_metrics = parent_view.fontMetrics() if parent_view is not None else None
+        option = OptionRect(item_rect, font_metrics)
+        field_rect = self.multiply_factor_rect(option, index)
+        if not field_rect.isNull() and field_rect.contains(event_pos):
+            if not bool(index.data(ShapeItemsModel.EditableRole)):
+                return False
+            self._start_factor_drag(index, event_pos)
+            return True
+        return super().external_drag_start(model, index, event_pos, item_rect)
+
+    def is_drag_active(self) -> bool:
+        return self._factor_drag_active or super().is_drag_active()
+
+    def external_drag_move(self, x_pos: int) -> bool:
+        if self._factor_drag_active:
+            self._apply_factor_drag(x_pos)
+            return True
+        return super().external_drag_move(x_pos)
+
+    def external_drag_end(self, x_pos: int) -> bool:
+        if self._factor_drag_active:
+            self._apply_factor_drag(x_pos)
+            self._end_factor_drag()
+            return True
+        return super().external_drag_end(x_pos)
+
+    # ------------------------------------------------------------------
+    # Multiply-factor double-click typing
+    # ------------------------------------------------------------------
+    def begin_multiply_factor_edit(self, index) -> bool:
+        """Open the inline editor on the multiply-factor field for ``index``."""
+        if not index.isValid() or bool(index.data(ShapeItemsModel.IsHeaderRole)):
+            return False
+        if not bool(index.data(ShapeItemsModel.EditableRole)):
+            return False
+        parent_view = self.parent()
+        if not isinstance(parent_view, QAbstractItemView):
+            return False
+        self._pending_edit_field = "multiply_factor"
+        try:
+            parent_view.edit(index)
+        finally:
+            self._pending_edit_field = None
+        return True
+
+    @staticmethod
+    def _editor_field(editor) -> str:
+        field = editor.property("_blue_steel_edit_field") if editor is not None else None
+        return str(field or "")
+
+    def createEditor(self, parent, option, index):  # noqa: N802
+        if self._pending_edit_field != "multiply_factor":
+            return super().createEditor(parent, option, index)
+        if bool(index.data(ShapeItemsModel.IsHeaderRole)):
+            return None
+        if not bool(index.data(ShapeItemsModel.EditableRole)):
+            return None
+        if not self._slider_value_edit_enabled():
+            return None
+        editor = QLineEdit(parent)
+        editor.setFrame(False)
+        editor.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        editor.setValidator(QDoubleValidator(0.0, 1e9, 4, editor))
+        editor.setProperty("_blue_steel_edit_field", "multiply_factor")
+        return editor
+
+    def setEditorData(self, editor, index):  # noqa: N802
+        if self._editor_field(editor) != "multiply_factor":
+            super().setEditorData(editor, index)
+            return
+        editor.setText(f"{self._multiply_factor_value(index):.4f}")
+        editor.selectAll()
+
+    def setModelData(self, editor, model, index):  # noqa: N802
+        if self._editor_field(editor) != "multiply_factor":
+            super().setModelData(editor, model, index)
+            return
+        try:
+            factor = max(0.0, float(editor.text()))
+        except (TypeError, ValueError):
+            return
+        if not index.isValid():
+            return
+        self._commit_factor_value(index, factor)
+
+    def updateEditorGeometry(self, editor, option, index):  # noqa: N802
+        if self._editor_field(editor) != "multiply_factor":
+            super().updateEditorGeometry(editor, option, index)
+            return
+        field_rect = self.multiply_factor_rect(option, index)
+        if field_rect.isNull():
+            super().updateEditorGeometry(editor, option, index)
+            return
+        editor.setGeometry(field_rect.adjusted(1, 1, -1, -1))
+
     def paint(self, painter: QPainter, option, index) -> None:
         # Reuse all parent painting with its original height, including icons.
         item_rect = QRect(option.rect)
@@ -927,6 +1159,8 @@ class WorkShapeItemDelegate(SliderItemDelegate):
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(cue_rect)
             painter.restore()
+
+        self._paint_multiply_factor_field(painter, option, index)
 
         drivers = index.data(WorkShapeRoles.DriverNamesRole) or ()
         if not drivers:

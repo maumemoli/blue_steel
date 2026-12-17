@@ -925,3 +925,4 @@ class WorkShapeRoles:
     ConnectedRole = Qt.UserRole + 51
     DriverConnectedRole = Qt.UserRole + 52
     DriverNamesRole = Qt.UserRole + 53
+    MultiplyFactorRole = Qt.UserRole + 54

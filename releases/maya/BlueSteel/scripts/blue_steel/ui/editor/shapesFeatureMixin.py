@@ -408,6 +408,8 @@ class ShapesFeatureMixin(MainWindowMixin):
                 primary_shape_name = selected_shapes[0]
                 add_inbetween_action = menu.addAction("Add Inbetween")
         extract_action = menu.addAction("Extract Selected Shapes")
+        add_linked_work_shape_action = menu.addAction("Add Linked Work Shape")
+        convert_to_work_shape_action = menu.addAction("Convert To Work Shape")
         
         set_color_menu = menu.addMenu("Set Color")
         color_actions = {}
@@ -447,6 +449,10 @@ class ShapesFeatureMixin(MainWindowMixin):
             self._on_add_inbetween_requested(primary_shape_name)
         elif selected_action == extract_action:
             self.extract_selected(selected_shapes)
+        elif selected_action == add_linked_work_shape_action:
+            self._add_linked_work_shapes_for(selected_shapes)
+        elif selected_action == convert_to_work_shape_action:
+            self._convert_shapes_to_work_shapes_for(selected_shapes)
         elif selected_action == reset_deltas_action:
             try:
                 if self.blendshape_tracker is not None:

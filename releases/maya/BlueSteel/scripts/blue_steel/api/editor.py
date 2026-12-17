@@ -272,6 +272,8 @@ class BlueSteelEditor(object):
         self._ensure_split_shape_name_item_in_groups()
         # fix the face control keyability
         attrUtils.fix_attribute_keyability(self.face_ctrl)
+        # make sure the existing workshapes are converted to the new format
+        self.convert_work_shapes_to_new_format()
 
     #-----------------------------
     # SkinCluster Setup
@@ -1253,24 +1255,20 @@ class BlueSteelEditor(object):
         """
         connected_shapes = []
         driver_nodes = self.get_work_shape_driver_nodes(work_shape_name)
-        if len(driver_nodes) == 0:
+        driver_node = driver_nodes.get("driver")
+        average_node = driver_nodes.get("average")
+        if driver_node is None:
             return connected_shapes
-        elif len(driver_nodes) == 1: #this is a single shape connection
-            driver = driver_nodes[0]
-            connections = cmds.listConnections(f"{driver}.input", plugs=True) or []
-            for conn in connections:
-                if conn.startswith(f"{self.blendshape.name}."):
-                    driver_shape_name = conn.split(".")[-1]
-                    connected_shapes.append(driver_shape_name)
-            return connected_shapes
-        elif len(driver_nodes) == 2: #this is a multiple shapes connection with an average nnode
-            driver = driver_nodes[1]
-            connections = cmds.listConnections(f"{driver}.input1D", plugs=True) or []
-            for conn in connections:
-                if conn.startswith(f"{self.blendshape.name}."):
-                    primary_shape_name = conn.split(".")[-1]
-                    connected_shapes.append(primary_shape_name)
-            return connected_shapes
+        if average_node is None:
+            input_plug = f"{driver_node}.input"
+        else:
+            input_plug = f"{average_node}.input1D"
+
+        connections = cmds.listConnections(input_plug, plugs=True) or []
+        for conn in connections:
+            if conn.startswith(f"{self.blendshape.name}."):
+                primary_shape_name = conn.split(".")[-1]
+                connected_shapes.append(primary_shape_name)
         return connected_shapes
 
     def get_shapes_with_connected_work_shapes(self, unmuted_only: bool=False) -> dict:
@@ -1326,6 +1324,7 @@ class BlueSteelEditor(object):
             if not driver_shapes:
                 continue
             work_shapes_to_delete.append(work_shape)
+            scale_factor = self.get_work_shape_multiply_factor(work_shape)
             delta_multiplier = 1.0 / len(driver_shapes)
             work_weight = self.work_blendshape.get_weight_by_name(work_shape)
             work_shape_weight_map = np.asarray(
@@ -1340,7 +1339,7 @@ class BlueSteelEditor(object):
             # Scale each vertex delta by its per-vertex weight, matching
             # Blendshape.apply_weight_map_to_target.
             masked_delta = work_delta * work_shape_weight_map[:, np.newaxis]
-            masked_delta *= delta_multiplier
+            masked_delta *= delta_multiplier * scale_factor
             for driver_shape in driver_shapes:
 
                 shape_weight = self.blendshape.get_weight_by_name(driver_shape)
@@ -1361,7 +1360,7 @@ class BlueSteelEditor(object):
         shapes_to_commit = {}
         work_shapes_to_delete = set()
         for work_shape_weight in self.work_blendshape.get_weights() or []:
-            if not self.get_work_shape_driver_nodes(work_shape_weight):
+            if not self.get_work_shape_driver_nodes(work_shape_weight).get("driver"):
                 unlinked_work_shapes_values[work_shape_weight] = self.work_blendshape.get_weight_value(work_shape_weight)
                 self.work_blendshape.set_weight_value(work_shape_weight, 0)
             
@@ -1401,36 +1400,38 @@ class BlueSteelEditor(object):
         print(f"================================================================")
         return committed_connected_shapes
 
-    def get_work_shape_driver_nodes(self, work_shape_name: str) -> list:
+    def get_work_shape_driver_nodes(self, work_shape_name: str) -> dict:
         """
         This method is to get the driver nodes if an empty list is returned the weight is not connected
         if the list has one element it means that there is only one shape driving the work shape.
         if the list has two elements it means there is more than one shape driving the work shape and driven
         key node will be returned as first element and an average node as the second element.
         Returns:
-            list: A list of driver nodes for the given work shape.
+            dict: A dictionary containing driver nodes for the given work shape.
+                  The keys can be "driver", "average"
         """
+        result = {"driver": None, "average": None}
         if self.work_blendshape is None or not isinstance(self.work_blendshape, Blendshape):
-            return []
+            return result
         weight = self.work_blendshape.get_weight_by_name(work_shape_name)
         if weight is None:
-            return []
+            return result
         driver_node = self.work_blendshape.get_weight_driver(weight)
+        if not driver_node:
+            return result   
         # let's check if the driver node is a driven key node
-        if not driver_node or cmds.nodeType(driver_node) not in ["animCurveUL",
-                                                                 "animCurveUA",
-                                                                 "animCurveUT",
-                                                                 "animCurveUU"]:
-            return []
-        # if the driver node connects directly to the blendshape we just return the driver node.
-        input_node = cmds.listConnections(f"{driver_node}.input") or []
-        if not input_node or input_node == [self.blendshape.name]:
-            return [driver_node] # this set driven key is not connected.
-        else:
-            if cmds.nodeType(input_node[0]) == "plusMinusAverage":
-                return [driver_node, input_node[0]]
-            else:
-                return [driver_node, input_node[0]]
+        if cmds.nodeType(driver_node) in ["animCurveUL",
+                                          "animCurveUA",
+                                          "animCurveUT",
+                                          "animCurveUU",]:
+            result["driver"] = driver_node
+            driver_node = cmds.listConnections(f"{driver_node}.input")
+            if driver_node is None:
+                return result
+            driver_node = driver_node[0]
+        if cmds.nodeType(driver_node) == "plusMinusAverage":
+            result["average"] = driver_node
+        return result
 
     def _create_work_shape_set_driven_key(self, work_shape_name: str, shape_name: str) -> str:
         """
@@ -1478,7 +1479,8 @@ class BlueSteelEditor(object):
         return driver
 
     @undoable
-    def connect_work_blendshape_weight_to_blendshape_weight(self,work_shape_name: str, shape_name: str):
+    def connect_work_blendshape_weight_to_blendshape_weight(self,work_shape_name: str,
+                                                            shape_name: str):
         """
         Connect a work shape to the face control for direct manipulation.
         Parameters:
@@ -1488,14 +1490,14 @@ class BlueSteelEditor(object):
         # we need to check if there are existing driving nodes
         driver_nodes = self.get_work_shape_driver_nodes(work_shape_name)
         driver_shapes = self.get_work_shape_driver_shapes(work_shape_name)
-        if not driver_nodes:
+        if not driver_nodes.get("driver"):
             driver = self._create_work_shape_set_driven_key(work_shape_name, shape_name)
             return
         if shape_name in driver_shapes:
             return # we don't need to create a new driven key if it already exists
-        if driver_nodes:
-            if len(driver_nodes) == 1: # we need to add an average node between the existing driver and the new one
-                driver_input_connection = cmds.listConnections(f"{driver_nodes[0]}.input",
+        if driver_nodes.get("driver"):
+            if driver_nodes.get("average") == None: # we need to add an average node between the existing driver and the new one
+                driver_input_connection = cmds.listConnections(f"{driver_nodes['driver']}.input",
                                                                source=True,
                                                                destination=False,
                                                                plugs=True) or []
@@ -1503,10 +1505,10 @@ class BlueSteelEditor(object):
                 average_node = cmds.createNode("plusMinusAverage")
                 cmds.setAttr(f"{average_node}.operation", 3)
                 cmds.connectAttr(driver_input_connection[0], f"{average_node}.input1D[0]")
-                cmds.connectAttr(f"{average_node}.output1D",f"{driver_nodes[0]}.input", force=True)
-                driver_nodes.append(average_node)
+                cmds.connectAttr(f"{average_node}.output1D",f"{driver_nodes['driver']}.input", force=True)
+                driver_nodes["average"] = average_node
 
-            average_node = driver_nodes[1]
+            average_node = driver_nodes["average"]
             next_id = attrUtils.get_next_available_index(f"{average_node}.input1D")
             cmds.connectAttr(f"{self.blendshape.name}.{shape_name}", f"{average_node}.input1D[{next_id}]")
             return
@@ -1835,13 +1837,15 @@ class BlueSteelEditor(object):
             raise ValueError(f"Shape '{shape_name}' not found in {self.work_blendshape.name}.")
         self.work_blendshape.set_weight_map_values(weight.id, self.copied_weight_map_values)
 
-    def set_shape_pose(self, shape: Shape):
+    def set_shape_pose(self, shape: Shape, keep_existing: bool = False):
         """
         Set the pose of the rig based on the Shape.values.
         Parameters:
             shape (Shape): The shape to set the pose for
+            keep_existing (bool): Whether to keep the existing pose or zero out before setting the new pose
         """
-        self.zero_out()
+        if not keep_existing:
+            self.zero_out()
         #print(f"Setting pose for shape {shape}")
         
         for parent, value in zip(shape.parents, shape.values):
@@ -2240,8 +2244,9 @@ class BlueSteelEditor(object):
         driver_nodes = self.get_work_shape_driver_nodes(old_name)
         self.work_blendshape.rename_weight(old_name, new_name)
         self.work_blendshape.rename_target_dir(parent_dir, new_name)
-        if driver_nodes:
-            for driver_node in driver_nodes:
+        if driver_nodes.get("driver"):
+            for driver_key in driver_nodes:
+                driver_node = driver_nodes[driver_key]
                 new_driver_node_name = driver_node.replace(old_name, new_name)
                 cmds.rename(driver_node, new_driver_node_name)
         self._rename_work_shape_in_sorting(old_name, new_name)
@@ -2269,9 +2274,11 @@ class BlueSteelEditor(object):
             raise ValueError("Work blendshape not found.")
         work_shape_name = self.work_blendshape.generate_unique_weight_name(name)
         # we need to add a target directory for the work shape
-        parent__dir = self.work_blendshape.add_target_dir(work_shape_name)
+        mute_dir = self.work_blendshape.add_target_dir(work_shape_name)
+        multi_dir = self.work_blendshape.add_target_dir(f"{work_shape_name}_multi")
+        self.work_blendshape.set_target_dir_parent(multi_dir, mute_dir)
         weight = self.work_blendshape.add_target(work_shape_name, target_object=target_object)
-        self.work_blendshape.set_weight_parent_directory(weight, parent__dir)
+        self.work_blendshape.set_weight_parent_directory(weight, multi_dir)
         self.work_blendshape.set_weight_value(weight, 1.0)
         self.set_work_shape_editable(work_shape_name)
         self._add_work_shape_to_sorting(work_shape_name)
@@ -2335,8 +2342,14 @@ class BlueSteelEditor(object):
         if weight is None:
             raise ValueError(f"Work shape '{shape_name}' not found in work blendshape.")
         parent_dir = self.work_blendshape.get_weight_parent_directory(weight)
-        parent_dir_value = self.work_blendshape.get_target_dir_weight_value(parent_dir)
-        return bool(parent_dir_value == 0)
+        mute_dir = parent_dir
+        while True:
+            parent_dir = self.work_blendshape.get_target_dir_parent(mute_dir)
+            if parent_dir is None or parent_dir.index == 0:
+                break
+            mute_dir = parent_dir
+        mute_dir_value = self.work_blendshape.get_target_dir_weight_value(mute_dir)
+        return bool(mute_dir_value == 0)
 
     def disable_all_deformers(self):
         """
@@ -3538,6 +3551,107 @@ class BlueSteelEditor(object):
         cmds.move(offset, 0, 0, extract_group, relative=True, worldSpace=True)
         return extracted
 
+    @undoable
+    def _add_linked_work_shapes(self, shape_names: list[str], reset_delta: bool = False) -> None:
+        """
+        Add a linked work shape for an existing shape.
+        Parameters:
+            shape_names (list[str]): The names of the shapes to link.
+        Returns:
+            None
+        """
+        for shape_name in shape_names:
+            weight = self.blendshape.get_weight_by_name(shape_name)
+            delta = self.blendshape.get_target_delta(weight.id)
+            work_shape = self.add_work_shape(shape_name)
+            self.work_blendshape.set_target_delta(work_shape.id, delta)
+            self.connect_work_blendshape_weight_to_blendshape_weight(work_shape, weight)
+        if reset_delta:
+            self.reset_delta_for_shapes(shape_names)
+
+    def add_linked_work_shapes(self, shape_names: list[str]) -> None:
+        """
+        Add linked work shapes without resetting the original shape deltas.
+        Parameters:
+            shape_names (list[str]): The names of the shapes to link.
+        Returns:
+            None
+        """
+        self._add_linked_work_shapes(shape_names, reset_delta=False)
+
+    def convert_shapes_to_work_shapes(self, shape_names: list[str]) -> None:
+        """
+        Convert a shape into a work shape.
+        Parameters:
+            shape_names (list[str]): The names of the shapes to convert.
+        Returns:
+            None
+        """
+        self._add_linked_work_shapes(shape_names, reset_delta=True)
+
+    def convert_work_shapes_to_new_format(self):
+        """
+        Convert existing work shapes to the new direcory structure adding the 
+        multi-directory for each work shape.
+        """
+        if self.work_blendshape is None:
+            raise ValueError("Work blendshape not found.")
+        for weight in self.work_blendshape.get_weights():
+            parent_dir = self.work_blendshape.get_weight_parent_directory(weight)
+            parent_directories = [parent_dir]
+            while True:
+                if parent_dir is None:
+                    break
+                parent_dir = self.work_blendshape.get_target_dir_parent(parent_dir)
+                if parent_dir.index == 0:
+                    break
+                parent_directories.append(parent_dir)
+            if len(parent_directories) == 2:
+                continue
+            elif len(parent_directories) == 1 and parent_directories[0] == weight:
+                multi_dir = self.work_blendshape.add_target_dir(f"{weight}_multi")
+                self.work_blendshape.set_target_dir_parent(multi_dir, parent_directories[0])
+                self.work_blendshape.set_weight_parent_directory(weight, multi_dir)
+            elif len(parent_directories) > 2:
+                for dir in parent_directories:
+                    self.work_blendshape.remove_target_dir(dir)
+                mute_dir = self.work_blendshape.get_target_dir_parent(parent_directories[0])
+                multi_dir = self.work_blendshape.add_target_dir(f"{weight}_multi")
+                self.work_blendshape.set_target_dir_parent(multi_dir, mute_dir)
+                self.work_blendshape.set_weight_parent_directory(weight, multi_dir)
+
+    def get_work_shape_multiply_factor(self, shape_name: str) -> float:
+        """
+        Get the multiply factor for a shape in the work blendshape.
+        Parameters:
+            shape_name (str): The name of the shape
+        Returns:
+            float: The multiply factor
+        """
+        w = self.work_blendshape.get_weight_by_name(shape_name)
+        parent_dir = self.work_blendshape.get_weight_parent_directory(w)
+        multi_dir = parent_dir
+        return self.work_blendshape.get_target_dir_weight_value(multi_dir)
+
+
+    def set_work_shape_multiply_factor(self, shape_name: str, factor: float):
+        """
+        Set the multiply factor for a shape in the work blendshape.
+        Parameters:
+            shape_name (str): The name of the shape
+            factor (float): The multiply factor
+        Returns:
+            None
+        """
+        w = self.work_blendshape.get_weight_by_name(shape_name)
+        if w is None:
+            raise ValueError(f"Work shape '{shape_name}' not found in work blendshape.")
+        # The multiply factor lives on the weight's immediate parent directory
+        # (the ``<name>_multi`` directory), which is the directory
+        # ``get_work_shape_multiply_factor`` reads.
+        multi_dir = self.work_blendshape.get_weight_parent_directory(w)
+        self.work_blendshape.set_target_dir_weight_value(multi_dir, factor)
+
     def set_work_shape_mute_state(self, shape_name: str, state: bool):
         """
         Mute or unmute a shape in the work blendshape.
@@ -3553,7 +3667,13 @@ class BlueSteelEditor(object):
         if w is None:
             raise ValueError(f"Shape {shape_name} does not exist in the work blendshape")
         parent_dir = self.work_blendshape.get_weight_parent_directory(w)
-        self.work_blendshape.set_target_dir_weight_value(parent_dir, 0.0 if state else 1.0)
+        mute_dir = parent_dir
+        while True:
+            parent_dir = self.work_blendshape.get_target_dir_parent(mute_dir)
+            if parent_dir is None or parent_dir.index == 0:
+                break
+            mute_dir = parent_dir
+        self.work_blendshape.set_target_dir_weight_value(mute_dir, 0.0 if state else 1.0)
         # self.work_blendshape.set_target_mute_state(w, state)
 
     def sync_up_muted_shapes(self):
@@ -4930,6 +5050,27 @@ class BlueSteelEditor(object):
         split_names = ["".join(combination) for combination in itertools.product(*area_options)]
         return (primary_name, split_names)
 
+    def get_split_groups_affixes(self):
+
+        split_group_affixes = {}
+        split_groups = self.read_split_groups_attributes()
+        for split_group in split_groups:
+            split_maps = split_groups.get(split_group)
+            prefixes = []
+            suffixes = []
+            processed = prefixes
+            for split_map in split_maps:
+                if split_map == "<<SHAPE_NAME>>":
+                    processed = suffixes
+                    continue
+                areas = self.get_split_map_areas(split_map)
+                processed.append(areas)
+            split_group_affixes[split_group] = {
+                "prefixes": utilities.combine_affixes(prefixes),
+                "suffixes": utilities.combine_affixes(suffixes)
+            }
+        return split_group_affixes
+    
     @undoable
     def add_weight_to_split_map(self, split_map_name: str, area: str)-> Weight:
         """

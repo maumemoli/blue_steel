@@ -58,7 +58,8 @@ def load_ui_modules():
     ordering.TreeViewOrderingManager = object
     modules[ordering.__name__] = ordering
     icons = types.ModuleType(root + ".ui.common.icons")
-    for name in ("CONNECTED_MESH_DISABLED_ICON", "CONNECTED_MESH_ENABLED_ICON",
+    for name in ("APPLY_SELECTED_DISABLED_ICON", "APPLY_SELECTED_ICON",
+                 "CONNECTED_MESH_DISABLED_ICON", "CONNECTED_MESH_ENABLED_ICON",
                  "EDIT_ICON", "LOCK_OFF_ICON", "LOCK_ON_ICON", "MUTE_OFF_ICON", "MUTE_ON_ICON"):
         setattr(icons, name, QtGui.QIcon())
     modules[icons.__name__] = icons
@@ -144,6 +145,7 @@ class FakeEditor:
         self.work_blendshape.get_weight_by_id.return_value = self.weights[0]
         self.work_blendshape.get_weight_by_name.side_effect = lambda name: next(
             (w for w in self.weights if w == name), None)
+        self.multiply_factors = {}
 
     def get_work_blendshape_weights(self):
         return self.weights
@@ -156,7 +158,15 @@ class FakeEditor:
         return False
 
     def get_work_shape_driver_nodes(self, name):
-        return ["drivenKey"] if self.drivers[str(name)] else []
+        if self.drivers[str(name)]:
+            return {"driver": "drivenKey", "average": None}
+        return {"driver": None, "average": None}
+
+    def get_work_shape_multiply_factor(self, name):
+        return self.multiply_factors.get(str(name), 1.0)
+
+    def set_work_shape_multiply_factor(self, name, factor):
+        self.multiply_factors[str(name)] = float(factor)
 
     def get_work_shape_driver_shapes(self, name):
         return self.drivers[str(name)]
@@ -168,12 +178,16 @@ def feature_handlers():
     tree = ast.parse(path.read_text(encoding="utf-8"))
     names = {"_on_work_shapes_double_clicked", "_on_work_shape_driver_pose_requested",
              "_on_work_shape_driver_removal_requested",
-             "_on_work_shape_extract_axis_motion_requested"}
+             "_on_work_shape_extract_axis_motion_requested",
+             "_on_work_shape_multiply_factor_changed",
+             "_set_work_shape_multiply_factor_local",
+             "_work_shape_multiply_factor_from_editor"}
     methods = [node for cls in tree.body if isinstance(cls, ast.ClassDef)
                for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
     namespace = {
         "QModelIndex": QtCore.QModelIndex,
         "ShapeItemsModel": Shape,
+        "WorkShapeRoles": Roles,
         "QGuiApplication": QtGui.QGuiApplication,
         "Qt": Qt,
     }
@@ -237,7 +251,7 @@ def build_work_shape_items(editor, view):
     connected = set(editor.get_work_blendshape_connected_targets_weights() or [])
     for weight in weights:
         name = str(weight)
-        driver_connected = bool(editor.get_work_shape_driver_nodes(weight))
+        driver_connected = bool(editor.get_work_shape_driver_nodes(weight).get("driver"))
         drivers = ()
         if driver_connected:
             try:
@@ -260,6 +274,14 @@ def build_work_shape_items(editor, view):
         item.setData(0, Roles.ConnectedRole, weight in connected)
         item.setData(0, Roles.DriverConnectedRole, driver_connected)
         item.setData(0, Roles.DriverNamesRole, drivers)
+        get_factor = getattr(editor, "get_work_shape_multiply_factor", None)
+        factor = 1.0
+        if callable(get_factor):
+            try:
+                factor = float(get_factor(name))
+            except (RuntimeError, ValueError, TypeError):
+                factor = 1.0
+        item.setData(0, Roles.MultiplyFactorRole, factor)
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
         view.addTopLevelItem(item)
         items[name] = item
@@ -432,22 +454,25 @@ class WorkShapesUiTests(unittest.TestCase):
         self.assertFalse(self.index.data(Roles.ConnectedRole))
         self.assertTrue(self.index.data(Roles.DriverConnectedRole))
 
-    def test_zero_driver_parent_paint_and_geometry_unchanged(self):
+    def test_zero_driver_parent_reserves_multiply_field_slot(self):
         index = self.view.indexFromItem(self.view.topLevelItem(0), 0)
         option = self.option(index)
         original = UI["delegates"].SliderItemDelegate(self.view)
         self.assertEqual(self.delegate.sizeHint(option, index), original.sizeHint(option, index))
-        self.assertEqual(self.delegate._area_rects(option, index), original._area_rects(option, index))
         self.assertTrue(self.delegate.disclosure_rect(option, index).isNull())
-        images = []
-        for delegate in (original, self.delegate):
-            pixmap = QtGui.QPixmap(520, 24)
-            pixmap.fill(Qt.transparent)
-            painter = QtGui.QPainter(pixmap)
-            delegate.paint(painter, option, index)
-            painter.end()
-            images.append(pixmap.toImage())
-        self.assertEqual(images[0], images[1])
+        value, name = self.delegate._area_rects(option, index)
+        base_value, base_name = original._area_rects(option, index)
+        self.assertEqual(value, base_value)
+        field = self.delegate.multiply_factor_rect(option, index)
+        self.assertFalse(field.isNull())
+        # The work-shape delegate reserves one more trailing icon slot than the
+        # base delegate, and the field slot sits immediately left of it.
+        extra_icon_slot = self.delegate.ICON_SIZE + self.delegate.ICON_GAP
+        self.assertEqual(
+            name.right(),
+            base_name.right() - extra_icon_slot - (field.width() + self.delegate.MULTIPLY_FIELD_GAP),
+        )
+        self.assertFalse(name.intersects(field))
 
     def test_expanded_controls_and_editors_stay_in_parent_band(self):
         option = self.option()
@@ -1592,6 +1617,119 @@ class WorkShapesUiTests(unittest.TestCase):
         self.assertEqual(self.delegate.driver_at_pos(option, self.index, self.child_pos(1)),
                          "lipCornerFunneler")
         self.editor.get_work_shape_driver_shapes.assert_not_called()
+
+    # ------------------------------------------------------------------
+    # Multiply-factor float field
+    # ------------------------------------------------------------------
+    def test_multiply_field_sits_left_of_commit_and_edit_icons(self):
+        option = self.option()
+        field = self.delegate.multiply_factor_rect(option, self.index)
+        apply_rect = self.delegate._apply_selected_icon_rect(option, self.index)
+        edit_rect = self.delegate._edit_mode_icon_rect(option, self.index)
+        self.assertFalse(field.isNull())
+        self.assertEqual(field.right(), apply_rect.left() - self.delegate.MULTIPLY_FIELD_GAP - 1)
+        self.assertLess(field.right(), apply_rect.left())
+        self.assertLess(apply_rect.right(), edit_rect.left())
+        parent = self.delegate.parent_rect(option, self.index)
+        self.assertGreaterEqual(field.top(), parent.top())
+        self.assertLessEqual(field.bottom(), parent.bottom())
+        _, name = self.delegate._area_rects(option, self.index)
+        self.assertFalse(name.intersects(field))
+
+    def test_multiply_field_absent_on_folders(self):
+        folder = add_work_shape_folder(self.view, "Group")
+        index = self.view.indexFromItem(folder, 0)
+        self.assertTrue(self.delegate.multiply_factor_rect(self.option(index), index).isNull())
+
+    def test_paint_draws_formatted_multiply_factor(self):
+        self.item("mouthFix_workShape").setData(0, Roles.MultiplyFactorRole, 2.5)
+        option = self.option()
+        pixmap = QtGui.QPixmap(self.view.size())
+        painter = QtGui.QPainter(pixmap)
+        texter = Mock(wraps=painter)
+        self.delegate.paint(texter, option, self.index)
+        painter.end()
+        texts = [call.args[2] for call in texter.drawText.call_args_list
+                 if len(call.args) >= 3 and isinstance(call.args[2], str)]
+        self.assertIn("2.500", texts)
+
+    def test_drag_on_multiply_field_scrubs_factor_without_changing_value(self):
+        changes = []
+        self.delegate.workShapeMultiplyFactorChanged.connect(
+            lambda name, factor: changes.append((name, factor)))
+        option = self.option()
+        field = self.delegate.multiply_factor_rect(option, self.index)
+        start = field.center()
+        self.assertTrue(self.delegate.external_drag_start(
+            self.view.model(), self.index, start, option.rect))
+        self.assertTrue(self.delegate.is_drag_active())
+        self.delegate.external_drag_move(start.x() + 20)
+        self.delegate.external_drag_end(start.x() + 20)
+        APP.processEvents()
+        self.assertFalse(self.delegate.is_drag_active())
+        self.assertIsNone(APP.overrideCursor())
+        self.assertTrue(changes)
+        name, factor = changes[-1]
+        self.assertEqual(name, "mouthFix_workShape")
+        self.assertAlmostEqual(factor, 1.0 + 20 * self.delegate.MULTIPLY_DRAG_UNITS_PER_PIXEL, places=6)
+        self.assertAlmostEqual(self.index.data(Roles.MultiplyFactorRole), factor, places=6)
+        self.assertAlmostEqual(self.index.data(Shape.ValueRole), 0.25, places=6)
+
+    def test_drag_on_multiply_field_clamps_to_zero(self):
+        changes = []
+        self.delegate.workShapeMultiplyFactorChanged.connect(
+            lambda name, factor: changes.append((name, factor)))
+        option = self.option()
+        field = self.delegate.multiply_factor_rect(option, self.index)
+        start = field.center()
+        self.assertTrue(self.delegate.external_drag_start(
+            self.view.model(), self.index, start, option.rect))
+        self.delegate.external_drag_move(start.x() - 500)
+        self.delegate.external_drag_end(start.x() - 500)
+        APP.processEvents()
+        self.assertTrue(changes)
+        self.assertEqual(changes[-1], ("mouthFix_workShape", 0.0))
+        self.assertEqual(self.index.data(Roles.MultiplyFactorRole), 0.0)
+
+    def test_double_click_multiply_field_opens_editor_and_commits_unbounded(self):
+        changes = []
+        self.delegate.workShapeMultiplyFactorChanged.connect(
+            lambda name, factor: changes.append((name, factor)))
+        field = self.delegate.multiply_factor_rect(self.option(), self.index)
+        self.assertTrue(self.view._begin_multiply_factor_edit(field.center()))
+        APP.processEvents()
+        editor = self.view.viewport().findChild(QtWidgets.QLineEdit)
+        self.assertIsNotNone(editor)
+        option = self.option()
+        self.delegate.updateEditorGeometry(editor, option, self.index)
+        self.assertEqual(editor.geometry(), field.adjusted(1, 1, -1, -1))
+        editor.setText("3.2500")
+        self.delegate.setModelData(editor, self.view.model(), self.index)
+        self.assertEqual(changes[-1], ("mouthFix_workShape", 3.25))
+        self.assertAlmostEqual(self.index.data(Roles.MultiplyFactorRole), 3.25, places=6)
+        self.assertAlmostEqual(self.index.data(Shape.ValueRole), 0.25, places=6)
+        self.delegate.closeEditor.emit(editor, QtWidgets.QAbstractItemDelegate.NoHint)
+        APP.processEvents()
+
+    def test_multiply_factor_handler_writes_through_editor_and_errors_reload(self):
+        host = Mock()
+        host.current_editor = self.editor
+        host.work_shapes_view = self.view
+        host._work_shape_item = lambda name: self.items.get(str(name))
+        host._work_shape_multiply_factor_from_editor = lambda editor, name: (
+            HANDLERS["_work_shape_multiply_factor_from_editor"](host, editor, name))
+        host._set_work_shape_multiply_factor_local = lambda name, factor: (
+            HANDLERS["_set_work_shape_multiply_factor_local"](host, name, factor))
+        HANDLERS["_on_work_shape_multiply_factor_changed"](host, "mouthFix_workShape", 2.5)
+        self.assertEqual(self.editor.multiply_factors["mouthFix_workShape"], 2.5)
+        self.assertAlmostEqual(
+            self.item("mouthFix_workShape").data(0, Roles.MultiplyFactorRole), 2.5, places=6)
+        host._stop_active_blendshape_trackers.assert_called_once()
+        host._start_active_blendshape_trackers.assert_called_once()
+        self.editor.set_work_shape_multiply_factor = Mock(side_effect=RuntimeError("Locked"))
+        HANDLERS["_on_work_shape_multiply_factor_changed"](host, "mouthFix_workShape", 1.5)
+        host._reload_work_shapes_from_editor.assert_called_once()
+        self.assertTrue(host._set_status.call_args[1]["error"])
 
 
 if __name__ == "__main__":

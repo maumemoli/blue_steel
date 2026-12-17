@@ -245,7 +245,7 @@ Qt models. Roles used throughout are `Qt.UserRole + N` constants (see
   - `reorder_selected_names(names, target, position)` — move a dragged block before/after `target` (or append for empty/`"root"`), keeping the block's relative order; returns whether the order changed.
   - `filterAcceptsRow(...)` / `lessThan(...)`
 
-- `WorkShapeRoles` — Qt role ids shared by Work Shapes tree items and `WorkShapeItemDelegate` (`InEditModeRole`, `ConnectedRole`, `DriverConnectedRole`, `DriverNamesRole`). `WorkShapeItemsModel` has been retired: the Work Shapes panel is now an item-based `QTreeWidget` (see `WorkShapesListView`).
+- `WorkShapeRoles` — Qt role ids shared by Work Shapes tree items and `WorkShapeItemDelegate` (`InEditModeRole`, `ConnectedRole`, `DriverConnectedRole`, `DriverNamesRole`, `MultiplyFactorRole`). `WorkShapeItemsModel` has been retired: the Work Shapes panel is now an item-based `QTreeWidget` (see `WorkShapesListView`).
 
 ---
 
@@ -291,8 +291,13 @@ Row painting and slider-drag logic.
   - `editorEvent(event, model, option, index)` — handle icon clicks within rows.
 
 - `WorkShapeItemDelegate(SliderItemDelegate)` — Work Shapes rows: keeps one model index per work shape with a collapsible driver section.
+  - Signals: `workShapeMultiplyFactorChanged(str, float)` — emitted when the row's multiply-factor field is scrubbed or typed and committed.
   - `_trailing_icon_slots(index)` returns `2` so the edit-mode and **Apply Selected** buttons both fit; `disclosure_rect(...)` is clamped against the leftmost trailing icon at narrow widths.
   - `_parent_option(option, index)` / `parent_rect(option, index)` — map a child driver band back to the parent row option; `driver_at_pos(...)` / `sizeHint(...)` / `_area_rects(...)` account for the painted driver rows.
+  - `multiply_factor_rect(option, index)` — the right-aligned multiply-factor float field (`MULTIPLY_FIELD_WIDTH` × `MULTIPLY_FIELD_HEIGHT`) immediately left of the trailing commit/edit icons in the parent band; null on folders. `_area_rects` shrinks the name rect so it never overlaps. `_multiply_factor_value(index)` reads the cached `MultiplyFactorRole` (default `1.0`, clamped non-negative).
+  - `_paint_multiply_factor_field(painter, option, index)` — paints the field chrome and the `f"{factor:.3f}"` text (3 decimals, unbounded above).
+  - `external_drag_start(...)` / `external_drag_move(...)` / `external_drag_end(...)` / `is_drag_active()` — pressing inside the field starts a factor scrub (`MULTIPLY_DRAG_UNITS_PER_PIXEL` units per pixel, clamped at `0.0`) instead of the slider drag; `_commit_factor_value(index, factor)` writes `MultiplyFactorRole` and emits `workShapeMultiplyFactorChanged` without touching `ValueRole`.
+  - `begin_multiply_factor_edit(index)` + `createEditor` / `setEditorData` / `setModelData` / `updateEditorGeometry` — double-clicking the field opens an inline right-aligned `QLineEdit` (`QDoubleValidator(0.0, 1e9, 4)`, tagged via the `_blue_steel_edit_field` property) positioned in `multiply_factor_rect` and committing through the same signal; non-negative clamp, no upper clamp.
 
 - `SplitMapWeightSliderDelegate(SliderItemDelegate)` — variant for split-map weight rows.
   - `sizeHint(...)`, `_row_rects(...)`, `_area_rects(...)`, `paint(...)`, `editorEvent(...)`, `updateEditorGeometry(...)`, `_shows_mute_icon(...)`, `_panel_reserved_icon_slots()`.
@@ -362,6 +367,7 @@ The Active Shapes panel (`active_shapes_view`) sets `_sliders_read_only = True`:
   - `_show_context_menu(pos)` — leaf actions plus Group / Rename Group / Ungroup.
   - `__init__(...)` hides the native Qt branch indicator and sets the folder icon size, so the delegate-painted chevron is the only disclosure control and nested rows indent by `PRIMARY_TREE_INDENT` like the Primaries tree.
   - Driver/folder painted-child helpers: `_work_shape_hit` (also returns `"folder_disclosure"` so a single left-click on the custom group triangle toggles it), `drivers_expanded`, `_toggle_drivers`, `_set_all_drivers_expanded`, `_sync_driver_expansion`.
+  - `_begin_multiply_factor_edit(pos)` — routes a double-click inside a work-shape's multiply-factor field to the delegate's inline factor editor (consumed before the driver/pose/rename handlers).
   - `mousePressEvent` / `mouseDoubleClickEvent` consume the `"folder_disclosure"` part; `mouseDoubleClickEvent` does not fall through to Qt's default toggle.
 
 - `ShapeTreeWidget(SliderDragViewMixin, QTreeWidget)` — the Shapes tree.
@@ -726,6 +732,7 @@ widget's type-ahead/search handling.
 - `_on_add_work_shape_clicked()` / `_on_remove_work_shapes_clicked()` / `_on_paint_work_shape_clicked()` / `_on_apply_work_shapes_clicked()`
 - `_on_work_shape_edit_mode_toggle_requested(shape_name, state)` / `_on_toggle_work_shape_edit_mode(shape_name=None)`
 - `_on_apply_selected_work_shapes_requested(shape_names)` — the per-row **Apply Selected** handler: stops the blendshape trackers, calls `BlueSteelEditor.apply_selected_work_shapes(shape_names)`, restarts the trackers, reloads the trees and reports status/errors.
+- `_on_work_shape_multiply_factor_changed(shape_name, factor)` / `_set_work_shape_multiply_factor_local(shape_name, factor)` / `_work_shape_multiply_factor_from_editor(editor, shape_name)` — the multiply-factor field handler: stops the trackers, calls `BlueSteelEditor.set_work_shape_multiply_factor(name, max(0.0, factor))`, restarts the trackers, re-reads the factor through `get_work_shape_multiply_factor` and updates the row's `WorkShapeRoles.MultiplyFactorRole` in place (no tree rebuild, so a scrub drag keeps its index); errors report status and reload the tree. The tree builder stores the factor on each leaf.
 - `_on_work_shapes_double_clicked(item, column)`
 - `_on_work_shape_drop_received(work_shape_name, source_shape_name)` / `_on_work_shape_break_link_requested(work_shape_name)`
 - `_has_copied_work_weight_map_values()`

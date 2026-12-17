@@ -62,6 +62,7 @@ from .qt import (
     QAbstractItemView,
     QActionGroup,
     QComboBox,
+    QFrame,
     QGroupBox,
     QGuiApplication,
     QHBoxLayout,
@@ -573,17 +574,51 @@ class EditorUiMixin(MainWindowMixin):
         self._prepare_toolbar_button(self.create_system_button)
         self.editor_combo = QComboBox()
         self.editor_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        controls_layout.addWidget(self.refresh_button)
-        controls_layout.addWidget(self.create_system_button)
-        controls_layout.addWidget(QLabel("System:"))
-        controls_layout.addWidget(self.editor_combo)
+        self.editor_combo.setFixedHeight(22)
+        self.editor_combo.setStyleSheet(
+            """
+            QComboBox {
+                background: transparent;
+                border: none;
+                color: palette(text);
+                padding: 0px;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 16px;
+            }
+            QComboBox QAbstractItemView {
+                background: palette(base);
+                color: palette(text);
+                selection-background-color: palette(highlight);
+                selection-color: palette(highlighted-text);
+                outline: none;
+            }
+            """
+        )
+        self.system_group_frame = QFrame()
+        self.system_group_frame.setFrameShape(QFrame.NoFrame)
+        self.system_group_frame.setFixedHeight(24)
+        self.system_group_frame.setStyleSheet(
+            "QFrame { background: palette(button); border: none; }"
+        )
+        system_group_layout = QHBoxLayout(self.system_group_frame)
+        system_group_layout.setContentsMargins(4, 0, 2, 0)
+        system_group_layout.setSpacing(2)
+        self.system_group_label = QLabel("System:")
+        self.system_group_label.setStyleSheet("QLabel { border: none; background: transparent; }")
+        system_group_layout.addWidget(self.system_group_label)
+        system_group_layout.addWidget(self.editor_combo)
         self.select_base_mesh_button = QPushButton()
         self.select_base_mesh_button.setIcon(HEAD_MESH_ICON)
         self.select_base_mesh_button.setIconSize(QSize(16, 16))
         self._prepare_toolbar_button(self.select_base_mesh_button)
         self.select_base_mesh_button.setFixedWidth(28)
         self.select_base_mesh_button.setToolTip("select: -")
+        controls_layout.addWidget(self.refresh_button)
+        controls_layout.addWidget(self.create_system_button)
         controls_layout.addWidget(self.select_base_mesh_button)
+        controls_layout.addWidget(self.system_group_frame)
         controls_layout.addStretch()
         self.heat_map_switch = QPushButton("Display Heat Map")
         self.heat_map_switch.setIcon(HEAT_MAP_ICON)
@@ -1201,6 +1236,9 @@ class EditorUiMixin(MainWindowMixin):
             menu.addSeparator()
             split_selected_action = menu.addAction("Split Selected Primaries")
             menu.addSeparator()
+            add_linked_work_shape_action = menu.addAction("Add Linked Work Shape")
+            convert_to_work_shape_action = menu.addAction("Convert To Work Shape")
+            menu.addSeparator()
             add_key_action = menu.addAction("Add Key")
             remove_key_action = menu.addAction("Remove Key")
             remove_all_keys_action = menu.addAction("Remove All Keys")
@@ -1226,6 +1264,10 @@ class EditorUiMixin(MainWindowMixin):
             self._group_selected_primaries()
         elif selected_action == split_selected_action:
             self._split_selected_shapes(self._selected_primary_tree_names())
+        elif selected_action == add_linked_work_shape_action:
+            self._add_linked_work_shapes_for(self._selected_primary_tree_names())
+        elif selected_action == convert_to_work_shape_action:
+            self._convert_shapes_to_work_shapes_for(self._selected_primary_tree_names())
         elif selected_action == add_key_action:
             self._on_primary_add_key(self._selected_primary_tree_names())
         elif selected_action == remove_key_action:
@@ -1504,6 +1546,9 @@ class EditorUiMixin(MainWindowMixin):
         self._work_shapes_delegate.workEditModeToggleRequested.connect(self._on_work_shape_edit_mode_toggle_requested)
         self._work_shapes_delegate.applySelectedWorkShapesRequested.connect(
             self._on_apply_selected_work_shapes_requested
+        )
+        self._work_shapes_delegate.workShapeMultiplyFactorChanged.connect(
+            self._on_work_shape_multiply_factor_changed
         )
         self.primaries_search.searchChanged.connect(self._on_primaries_search_changed)
         self.shapes_search.searchChanged.connect(self._on_shapes_search_changed)

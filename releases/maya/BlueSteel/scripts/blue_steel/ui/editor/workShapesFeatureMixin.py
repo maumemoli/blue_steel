@@ -246,7 +246,7 @@ class WorkShapesFeatureMixin(MainWindowMixin):
         for weight in weights:
             name = str(weight)
             connected = weight in connected_weights
-            driver_connected = bool(editor.get_work_shape_driver_nodes(weight))
+            driver_connected = bool(editor.get_work_shape_driver_nodes(weight).get("driver"))
             drivers = ()
             if driver_connected:
                 try:
@@ -263,6 +263,7 @@ class WorkShapesFeatureMixin(MainWindowMixin):
                 "connected": connected,
                 "driver_connected": driver_connected,
                 "driver_names": drivers,
+                "multiply_factor": self._work_shape_multiply_factor_from_editor(editor, name),
                 "tooltip": "Connected extraction mesh" if connected else None,
             }
             if edit_name is None and int(weight.id) in sculpt_indices:
@@ -273,6 +274,26 @@ class WorkShapesFeatureMixin(MainWindowMixin):
         )
         self.work_shapes_view._sync_driver_expansion(editor)
         self._apply_active_work_shapes_search_filter()
+
+
+    def _work_shape_multiply_factor_from_editor(self, editor, shape_name: str) -> float:
+        """Read the multiply factor for ``shape_name`` without raising.
+
+        Parameters:
+            editor: The active Blue Steel editor.
+            shape_name (str): The work-shape name.
+
+        Returns:
+            float: The multiply factor, or ``1.0`` when it cannot be resolved.
+        """
+        try:
+            factor = editor.get_work_shape_multiply_factor(shape_name)
+        except (RuntimeError, ValueError, TypeError, AttributeError):
+            return 1.0
+        try:
+            return float(factor)
+        except (TypeError, ValueError):
+            return 1.0
 
 
     def _apply_active_work_shapes_search_filter(self) -> None:
@@ -394,6 +415,7 @@ class WorkShapesFeatureMixin(MainWindowMixin):
             leaf.setData(0, WorkShapeRoles.ConnectedRole, info["connected"])
             leaf.setData(0, WorkShapeRoles.DriverConnectedRole, info["driver_connected"])
             leaf.setData(0, WorkShapeRoles.DriverNamesRole, info["driver_names"])
+            leaf.setData(0, WorkShapeRoles.MultiplyFactorRole, float(info.get("multiply_factor", 1.0)))
             if info.get("tooltip"):
                 leaf.setData(0, Qt.ToolTipRole, info["tooltip"])
             leaf.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
@@ -722,6 +744,94 @@ class WorkShapesFeatureMixin(MainWindowMixin):
         self._set_status(f"Created work shape '{work_shape_name}'.")
 
 
+    def _add_linked_work_shapes_for(self, shape_names) -> None:
+        """Create a linked work shape for each of the given shapes.
+
+        Parameters:
+            shape_names (Sequence[str]): Shape names to link a work shape to.
+
+        Returns:
+            None
+        """
+        self._link_or_convert_shapes_to_work_shapes(shape_names, convert=False)
+
+
+    def _convert_shapes_to_work_shapes_for(self, shape_names) -> None:
+        """Convert each of the given shapes into a linked work shape.
+
+        Parameters:
+            shape_names (Sequence[str]): Shape names to convert.
+
+        Returns:
+            None
+        """
+        self._link_or_convert_shapes_to_work_shapes(shape_names, convert=True)
+
+
+    def _link_or_convert_shapes_to_work_shapes(self, shape_names, convert: bool = False) -> None:
+        """Add linked work shapes or convert shapes to work shapes.
+
+        Runs the editor operation as one batch, then refreshes the shapes and
+        work-shapes views so the new work shapes show up immediately.
+
+        Parameters:
+            shape_names (Sequence[str]): Shape names to process.
+            convert (bool): ``True`` to convert the shapes to work shapes
+                (resetting their deltas), ``False`` to only add linked work
+                shapes.
+
+        Returns:
+            None
+        """
+        if self.current_editor is None:
+            self._set_status("No system selected.", warning=True)
+            return
+        names = list(dict.fromkeys(str(name) for name in (shape_names or []) if name))
+        if not names:
+            self._set_status("No shapes selected.", warning=True)
+            return
+        try:
+            before = {
+                str(weight)
+                for weight in (self.current_editor.get_work_blendshape_weights() or [])
+            }
+        except Exception:
+            before = set()
+        operation_label = (
+            "converting shapes to work shapes" if convert else "adding linked work shapes"
+        )
+        try:
+            self._stop_active_blendshape_trackers()
+            if convert:
+                self.current_editor.convert_shapes_to_work_shapes(names)
+            else:
+                self.current_editor.add_linked_work_shapes(names)
+        except Exception as exc:
+            self._set_status(f"Error {operation_label}: {exc}", error=True)
+            return
+        finally:
+            self._start_active_blendshape_trackers()
+
+        # Rebuild the shapes tree and the work-shapes tree so the new work
+        # shapes appear right away.
+        self._reload_shapes_from_editor()
+        new_names = []
+        try:
+            new_names = [
+                str(weight)
+                for weight in (self.current_editor.get_work_blendshape_weights() or [])
+                if str(weight) not in before
+            ]
+        except Exception:
+            new_names = []
+        if new_names:
+            self._select_work_shape(new_names[0])
+        if convert:
+            self._set_status(f"Converted {len(names)} shape(s) to work shapes.")
+        else:
+            self._set_status(f"Added linked work shapes for {len(names)} shape(s).")
+
+
     def _on_remove_work_shapes_clicked(self) -> None:
         """Remove the selected work shapes.
 
@@ -880,6 +990,65 @@ class WorkShapesFeatureMixin(MainWindowMixin):
             self._start_active_blendshape_trackers()
         self._reload_shapes_from_editor()
         self._set_status(f"Applied {len(names)} work shape(s) to their drivers.")
+
+
+    def _on_work_shape_multiply_factor_changed(self, shape_name: str, factor: float) -> None:
+        """Persist a multiply-factor change coming from the row's float field.
+
+        The field is scrubbed live, so this runs on every drag move; it writes
+        the factor through ``BlueSteelEditor.set_work_shape_multiply_factor``
+        and refreshes the row's cached factor without rebuilding the tree.
+
+        Parameters:
+            shape_name (str): The work-shape name.
+            factor (float): The requested multiply factor (clamped non-negative).
+
+        Returns:
+            None
+        """
+        if self.current_editor is None or self.current_editor.work_blendshape is None:
+            return
+        name = str(shape_name or "")
+        if not name:
+            return
+        try:
+            value = max(0.0, float(factor))
+        except (TypeError, ValueError):
+            return
+        try:
+            self._stop_active_blendshape_trackers()
+            self.current_editor.set_work_shape_multiply_factor(name, value)
+        except Exception as exc:
+            self._set_status(f"Error setting multiply factor for '{name}': {exc}", error=True)
+            self._reload_work_shapes_from_editor()
+            return
+        finally:
+            self._start_active_blendshape_trackers()
+        self._set_work_shape_multiply_factor_local(name, value)
+
+
+    def _set_work_shape_multiply_factor_local(self, shape_name: str, factor: float) -> None:
+        """Cache one row's multiply factor after the editor write.
+
+        Parameters:
+            shape_name (str): The work-shape name.
+            factor (float): The factor that was written.
+
+        Returns:
+            None
+        """
+        item = self._work_shape_item(shape_name)
+        if item is None:
+            return
+        resolved = factor
+        if self.current_editor is not None and self.current_editor.work_blendshape is not None:
+            resolved = self._work_shape_multiply_factor_from_editor(self.current_editor, shape_name)
+        self._syncing_work_shapes_tree = True
+        try:
+            item.setData(0, WorkShapeRoles.MultiplyFactorRole, max(0.0, float(resolved)))
+        finally:
+            self._syncing_work_shapes_tree = False
+        self.work_shapes_view.viewport().update()
 
 
     def _on_work_shape_edit_mode_toggle_requested(self, shape_name: str, _state: bool) -> None:

@@ -2,31 +2,65 @@
 Here go all the utility functions for the logic module.
 """
 from .. import env
+from itertools import product
 SEPARATOR = env.ENVIRONMENT.SEPARATOR
 
 
-def combine_lists(lists:list, separator=SEPARATOR):
+def combine_lists(lists:list, separator:str, sort_elements:bool):
     """Combine multiple lists into all possible sorted combinations joined by a separator.
 
     Parameters:
         lists (list): List of lists to combine.
         separator (str): Separator between elements.
+        sort_elements (bool): Whether to sort the combinations.
 
     Returns:
         list: Combined and sorted string combinations.
 
     Example:
-        >>> combine_lists([["a", "b"], ["c", "d"]])
+        >>> combine_lists([["a", "b"], ["c", "d"]], separator="_", sort_elements=True)
         ['a_c', 'a_d', 'b_c', 'b_d']
     """
-    if len(lists) == 1:
-        return lists[0]
-    combined = [
-        f"{sublist}{separator}{item}"
-        for sublist in lists[0]
-        for item in combine_lists(lists[1:])
-    ]
-    return [separator.join(sorted(x.split(separator))) for x in combined]
+    if sort_elements:
+        result = sorted((separator.join(s) for s in product(*lists)))
+    else:
+        result = [separator.join(s) for s in product(*lists)]
+    return result
+
+def combine_shape_lists(lists:list, separator=SEPARATOR, sort_elements=True):
+    """Combine multiple lists of shapes into all possible sorted combinations joined by a separator.
+
+    Parameters:
+        lists (list): List of lists to combine.
+        separator (str): Separator between elements.
+        sort_elements (bool): Whether to sort the combinations.
+
+    Returns:
+        list: Combined and sorted string combinations.
+
+    Example:
+        >>> combine_shape_lists([["a", "b"], ["c", "d"]])
+        ['a_c', 'a_d', 'b_c', 'b_d']
+    """
+    return combine_lists(lists, separator=separator, sort_elements=sort_elements)
+
+
+def combine_affixes(lists:list, separator="", sort_elements=False):
+    """Combine multiple lists into all possible combinations joined by a separator.
+
+    Parameters:
+        lists (list): List of lists to combine.
+        separator (str): Separator between elements.
+        sort_elements (bool): Whether to sort the combinations.
+
+    Returns:
+        list: Combined string combinations.
+
+    Example:
+        >>> combine_affixes([["a", "b"], ["c", "d"]])
+        ['ac', 'ad', 'bc', 'bd']
+    """
+    return combine_lists(lists, separator=separator, sort_elements=sort_elements)
 
 # string utilities
 def sort_combo_name(combo_name: str, separator=SEPARATOR):

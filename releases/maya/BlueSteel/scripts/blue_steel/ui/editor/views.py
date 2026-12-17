@@ -1092,6 +1092,8 @@ class WorkShapesListView(OutsideRemovalDragMixin, ReorderableTreeWidgetMixin, Sl
             "when the row is selected, every selected work shape is applied.<br>"
             "<b>Drag</b> a work shape onto the middle of a group to nest it, its top/bottom "
             "edge to reorder, or empty space to move it to the top level.<br>"
+            "<b>Drag</b> the multiply-factor field on a work shape row to scrub its factor, "
+            "or <b>double-click</b> it to type a value.<br>"
             "<b>Drag outside</b> a driver row and release to remove that driver connection.<br>"
             "<b>Alt+left-click</b> a disclosure triangle to expand or collapse all work shapes.<br>"
             "<b>Ctrl+G</b> groups the selected work shapes.<br>"
@@ -1352,8 +1354,39 @@ class WorkShapesListView(OutsideRemovalDragMixin, ReorderableTreeWidgetMixin, Sl
             return
         super().mouseReleaseEvent(event)
 
+    def _begin_multiply_factor_edit(self, pos) -> bool:
+        """Open the inline editor when ``pos`` is on a row's multiply-factor field.
+
+        Parameters:
+            pos (QPoint): A viewport position.
+
+        Returns:
+            bool: ``True`` when the field editor was opened.
+        """
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return False
+        if bool(index.data(ShapeItemsModel.IsHeaderRole)):
+            return False
+        if not bool(index.data(ShapeItemsModel.EditableRole)):
+            return False
+        delegate = self.itemDelegate()
+        rect_for = getattr(delegate, "multiply_factor_rect", None)
+        if not callable(rect_for):
+            return False
+        option = OptionRect(self.visualRect(index), self.fontMetrics())
+        if not rect_for(option, index).contains(pos):
+            return False
+        begin = getattr(delegate, "begin_multiply_factor_edit", None)
+        if not callable(begin):
+            return False
+        return bool(begin(index))
+
     def mouseDoubleClickEvent(self, event):  # noqa: N802
         self._cancel_removal_drag()
+        if event.button() == Qt.LeftButton and self._begin_multiply_factor_edit(event.pos()):
+            event.accept()
+            return
         _, part, driver = self._work_shape_hit(event.pos())
         if part in {"driver", "disclosure", "folder_disclosure"}:
             self._removal_press_active = True
