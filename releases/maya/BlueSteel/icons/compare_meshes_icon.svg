@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 48 48">
+  <title>Compare Meshes</title>
+  <desc>Two offset quadrilateral mesh patches and an equality symbol.</desc>
+  <g stroke="#1a1c20" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Reference mesh -->
+    <path fill="#c9c9c9" d="M3.5 3.5 26 4.5 27 27 4.5 26Z"/>
+    <path fill="#aaaaaa" stroke="none" d="M15 15.5 26.5 16 27 27 15.5 26.5Z"/>
+    <path fill="none" d="M15 4 15.5 26.5 M4 15 26.5 16"/>
+    <!-- Comparison mesh -->
+    <path fill="#8095b6" d="M20 20 43.5 21 44.5 44.5 21 43.5Z"/>
+    <path fill="#607a9e" stroke="none" d="M32.5 32.5 44 33 44.5 44.5 33 44Z"/>
+    <path fill="none" d="M32 20.5 33 44 M20.5 32 44 33"/>
+    <!-- Equality symbol -->
+    <path fill="none" stroke="#17191c" stroke-width="5.5" d="M33.5 5.5H44 M33.5 12.5H44"/>
+    <path fill="none" stroke="#dedede" stroke-width="2.7" d="M33.5 5.5H44 M33.5 12.5H44"/>
+  </g>
+</svg>
