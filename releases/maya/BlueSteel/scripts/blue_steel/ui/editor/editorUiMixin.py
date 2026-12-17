@@ -25,6 +25,7 @@ from ..common.icons import (
     DELETE_ICON,
     DOWN_ARROW_ICON,
     DUPLICATE_ICON,
+    DUPLICATE_HEAD_MESH_ICON,
     EDIT_ICON,
     MMTOOLS_ICON,
     REFRESH_ICON,
@@ -1386,9 +1387,14 @@ class EditorUiMixin(MainWindowMixin):
         self.rename_button = self._create_tool_button("Rename To Pose", RENAME_ICON, tooltip)
         tooltip = "Duplicate the base mesh and move to the side renaming it to the current pose."
         self.extract_at_pose_button = self._create_tool_button("Extract At Pose", DUPLICATE_ICON, tooltip)
+        tooltip = "Duplicate the base mesh in its neutral (undeformed) state."
+        self.duplicate_neutral_button = self._create_tool_button("Duplicate Neutral",
+                                                                 DUPLICATE_HEAD_MESH_ICON,
+                                                                 tooltip)
         editor_frame_layout.addWidget(self.controller_layout_button)
         editor_frame_layout.addWidget(self.rename_button)
         editor_frame_layout.addWidget(self.extract_at_pose_button)
+        editor_frame_layout.addWidget(self.duplicate_neutral_button)
 
         edit_shapes_frame_layout = FrameLayout("Shapes Edit")
         self._tools_panel_sections.append(edit_shapes_frame_layout)
@@ -1594,6 +1600,7 @@ class EditorUiMixin(MainWindowMixin):
         self.zero_all_button.clicked.connect(self.zero_all)
         self.rename_button.clicked.connect(self.rename_selected_mesh)
         self.extract_at_pose_button.clicked.connect(self.duplicate_at_value)
+        self.duplicate_neutral_button.clicked.connect(self.duplicate_neutral)
         self.add_primary_button.clicked.connect(self._on_add_empty_primary_clicked)
         self.commit_shapes_button.clicked.connect(self.commit_selected)
         self.add_pose_placeholder_button.clicked.connect(self.on_add_empty_at_current_pose)

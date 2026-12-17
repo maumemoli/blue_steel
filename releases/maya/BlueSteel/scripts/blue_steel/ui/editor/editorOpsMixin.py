@@ -641,6 +641,27 @@ class EditorOpsMixin(MainWindowMixin):
         self._set_status(f"Duplicated current pose to '{extracted}'.")
 
 
+    def duplicate_neutral(self) -> None:
+        """Duplicate the base mesh in its neutral (undeformed) state.
+
+        Returns:
+            None
+
+        Example:
+            >>> win.duplicate_neutral()
+        """
+        if self.current_editor is None:
+            self._set_status("No system selected.", warning=True)
+            return
+        try:
+            duplicated = self.current_editor.duplicate_base_mesh_neutral_state(mesh_name="neutral")
+        except Exception as exc:
+            self._set_status(f"Error duplicating neutral base mesh: {exc}", error=True)
+            return
+        short_name = cmds.ls(duplicated, long=False)[0]
+        self._set_status(f"Duplicated neutral base mesh as '{short_name}'.")
+
+
     def launch_mmtools(self) -> None:
         """Toggle the mmTools window open or closed.
 
